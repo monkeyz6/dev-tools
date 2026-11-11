@@ -1,18 +1,21 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { videoBuildReportSummary } from './summary.ts'
 import { videoApiTypeOf } from './types.ts'
 import type { VideoRecord } from './types.ts'
 import {
-  KLING_CASE_DEFS, KLING_DEFAULT_MODEL,
+  KLING_CASE_DEFS, KLING_DEFAULT_MODEL, KLING_EXTERNAL_TASK_PLACEHOLDER,
   klingBuildChecks, klingBuildPlan, klingBusinessCode, klingBusinessRejected, klingCapabilityHint, klingCreateEndpoint, klingExpect,
-  klingExtractRequestId, klingExtractStatus, klingExtractTaskId, klingExtractUsage, klingExtractVideoUrl,
-  klingFormatTaskError, klingIsFlash, klingQueryEndpoint,
+  klingExtractExternalId, klingExtractRequestId, klingExtractStatus, klingExtractTaskId, klingExtractUsage, klingExtractVideoUrl, klingExtractWatermarkUrl,
+  klingFormatTaskError, klingIsFlash, klingMatchExternalQuery, klingNewExternalTaskId, klingQueryEndpoint, klingReadTaskList, klingStampExternalTaskId,
   videoIsKlingPreset, videoKlingPath, videoKlingUrl, videoLooksLikeKlingModel,
 } from './kling.ts'
 
 const urls = {
   firstFrame: 'https://img.example/first.jpg',
   lastFrame: 'https://img.example/last.jpg',
+  refImage: 'https://img.example/ref.jpg',
+  refVideo: 'https://cdn.example/ref.mp4',
 }
 
 const def = (id: string) => {
@@ -77,18 +80,23 @@ describe('videoKlingUrl', () => {
 })
 
 describe('kling 用例与期望', () => {
-  it('固定五条，路径和 body 按文生 / 图生分开', () => {
+  it('出片用例和三条拒绝分开，路径按文生 / 图生 / 全能参考', () => {
     assert.deepEqual(KLING_CASE_DEFS.map(item => item.id), [
       'kling:t2v-720p', 'kling:i2v-first', 'kling:t2v-1080p', 'kling:i2v-frames', 'kling:t2v-21s',
+      'kling:t2v-9x16', 'kling:t2v-default-duration', 'kling:omni',
+      'kling:reject-4k', 'kling:reject-31s', 'kling:reject-2s',
     ])
     const t2v = klingBuildPlan(def('kling:t2v-720p'), 'kling-4.0', '海浪', urls)
     assert.equal(t2v.missing, null)
     assert.equal(t2v.plan.endpoint, '/text-to-video/kling-4.0')
     assert.deepEqual(t2v.plan.body, {
       prompt: '海浪',
-      settings: { duration: 5, resolution: '720p', aspect_ratio: '16:9' },
+      settings: { resolution: '720p', aspect_ratio: '16:9', duration: 5 },
+      options: {
+        external_task_id: KLING_EXTERNAL_TASK_PLACEHOLDER,
+        watermark_info: { enabled: true },
+      },
     })
-    assert.equal(t2v.plan.body.settings && 'contents' in (t2v.plan.body as object), false)
 
     const first = klingBuildPlan(def('kling:i2v-first'), 'kling-4.0', '海浪', urls)
     assert.equal(first.plan.endpoint, '/image-to-video/kling-4.0')
@@ -97,28 +105,61 @@ describe('kling 用例与期望', () => {
         { type: 'prompt', text: '海浪' },
         { type: 'first_frame', url: urls.firstFrame, id: 'image_1' },
       ],
-      settings: { duration: 5, resolution: '720p' },
+      settings: { resolution: '720p', duration: 5 },
     })
     assert.equal(JSON.stringify(first.plan.body).includes('aspect_ratio'), false)
     assert.equal(first.targets.ratio, undefined)
 
     const frames = klingBuildPlan(def('kling:i2v-frames'), 'kling-4.0', '海浪', urls)
-    assert.deepEqual((frames.plan.body.contents as unknown[]).map((item: any) => item.type), ['prompt', 'first_frame', 'last_frame'])
+    assert.deepEqual((frames.plan.body.contents as any[]).map(item => item.type), ['prompt', 'first_frame', 'middle_frame', 'last_frame'])
+    assert.equal((frames.plan.body.contents as any[])[2].url, urls.refImage)
 
     const long = klingBuildPlan(def('kling:t2v-21s'), 'kling-4.0', '海浪', urls)
     assert.equal((long.plan.body.settings as { duration: number }).duration, 21)
     assert.equal((long.plan.body.settings as { resolution: string }).resolution, '720p')
+
+    const vertical = klingBuildPlan(def('kling:t2v-9x16'), 'kling-4.0', '海浪', urls)
+    assert.equal((vertical.plan.body.settings as { aspect_ratio: string }).aspect_ratio, '9:16')
+    assert.equal((vertical.plan.body.settings as { duration: number }).duration, 3)
+
+    const omitted = klingBuildPlan(def('kling:t2v-default-duration'), 'kling-4.0', '海浪', urls)
+    assert.equal('duration' in (omitted.plan.body.settings as object), false)
+    assert.equal(omitted.targets.duration, 10)
+
+    const omni = klingBuildPlan(def('kling:omni'), 'kling-4.0', '海浪', urls)
+    assert.equal(omni.plan.endpoint, '/omni-video/kling-4.0')
+    assert.deepEqual((omni.plan.body.contents as any[]).map(item => item.type), ['prompt', 'feature_video', 'base_video', 'refer_image'])
+    assert.equal((omni.plan.body.settings as { audio: string }).audio, 'original')
+    assert.equal((omni.plan.body.settings as { aspect_ratio: string }).aspect_ratio, 'adaptive')
+    assert.equal(omni.targets.ratio, undefined)
+
+    const reject4k = klingBuildPlan(def('kling:reject-4k'), 'kling-4.0', '海浪', urls)
+    assert.equal((reject4k.plan.body.settings as { resolution: string }).resolution, '4k')
+    assert.equal((reject4k.plan.body.settings as { duration: number }).duration, 5)
+    const reject31 = klingBuildPlan(def('kling:reject-31s'), 'kling-4.0', '海浪', urls)
+    assert.equal((reject31.plan.body.settings as { duration: number }).duration, 31)
+    assert.equal((reject31.plan.body.settings as { resolution: string }).resolution, '720p')
+    const reject2 = klingBuildPlan(def('kling:reject-2s'), 'kling-4.0', '海浪', urls)
+    assert.equal((reject2.plan.body.settings as { duration: number }).duration, 2)
   })
 
-  it('缺帧不发送，首尾帧缺一也不退化', () => {
+  it('缺素材不发送，也不退化', () => {
     const noFirst = klingBuildPlan(def('kling:i2v-first'), 'kling-4.0', '海浪', { firstFrame: '  ', lastFrame: urls.lastFrame })
     assert.match(noFirst.missing || '', /首帧/)
-    const onlyFirst = klingBuildPlan(def('kling:i2v-frames'), 'kling-4.0', '海浪', { firstFrame: urls.firstFrame, lastFrame: '' })
+    const onlyFirst = klingBuildPlan(def('kling:i2v-frames'), 'kling-4.0', '海浪', { firstFrame: urls.firstFrame, lastFrame: '', refImage: urls.refImage })
     assert.match(onlyFirst.missing || '', /尾帧/)
     assert.equal((onlyFirst.plan.body.contents as any[]).some(item => item.type === 'last_frame'), false)
-    const neither = klingBuildPlan(def('kling:i2v-frames'), 'kling-4.0', '海浪', { firstFrame: '', lastFrame: '' })
+    assert.equal((onlyFirst.plan.body.contents as any[]).some(item => item.type === 'middle_frame'), true)
+    const noMiddle = klingBuildPlan(def('kling:i2v-frames'), 'kling-4.0', '海浪', { firstFrame: urls.firstFrame, lastFrame: urls.lastFrame, refImage: ' ' })
+    assert.match(noMiddle.missing || '', /中间帧/)
+    assert.equal((noMiddle.plan.body.contents as any[]).some(item => item.type === 'middle_frame'), false)
+    const neither = klingBuildPlan(def('kling:i2v-frames'), 'kling-4.0', '海浪', { firstFrame: '', lastFrame: '', refImage: '' })
     assert.match(neither.missing || '', /首帧/)
     assert.match(neither.missing || '', /尾帧/)
+    assert.match(neither.missing || '', /中间帧/)
+    const noVideo = klingBuildPlan(def('kling:omni'), 'kling-4.0', '海浪', { ...urls, refVideo: '' })
+    assert.match(noVideo.missing || '', /参考视频/)
+    assert.equal((noVideo.plan.body.contents as any[]).some(item => item.type === 'base_video'), false)
   })
 
   it('只有精确 flash 把 1080p、首尾帧、21 秒标成预期不支持', () => {
@@ -130,6 +171,12 @@ describe('kling 用例与期望', () => {
     }
     assert.equal(klingExpect(def('kling:t2v-720p'), 'Kling-4.0-Flash'), 'success')
     assert.equal(klingExpect(def('kling:i2v-first'), 'kling-4.0-flash'), 'success')
+    assert.equal(klingExpect(def('kling:t2v-9x16'), 'kling-4.0-flash'), 'success')
+    assert.equal(klingExpect(def('kling:t2v-default-duration'), 'kling-4.0-flash'), 'success')
+    assert.equal(klingExpect(def('kling:omni'), 'kling-4.0-flash'), 'success')
+    assert.equal(klingExpect(def('kling:reject-4k'), 'kling-4.0-flash'), 'reject')
+    assert.equal(klingExpect(def('kling:reject-31s'), 'kling-4.0'), 'reject')
+    assert.equal(klingExpect(def('kling:reject-2s'), 'kling-4.0-flash'), 'reject')
     assert.equal(klingIsFlash('kling-4.0'), false)
     assert.equal(klingCapabilityHint('kling-4.0-flash', 'kling:t2v-1080p'), '仅 720p')
     assert.equal(klingCapabilityHint('kling-4.0-flash', 'kling:i2v-frames'), '图生只要首帧')
@@ -197,6 +244,27 @@ describe('kling 响应解析', () => {
     assert.equal(klingBusinessRejected(400, null, 1201), false)
     assert.equal(klingBusinessRejected(200, null, 0), false)
     assert.equal(klingExtractRequestId({ data: { request_id: 'inner' } }), 'inner')
+    assert.equal(klingExtractExternalId({ data: { id: '943', status: 'submitted', external_id: ' vt-1 ' } }), 'vt-1')
+    assert.equal(klingExtractWatermarkUrl({
+      data: [{ id: '943', status: 'succeeded', outputs: [{ type: 'video', url: 'https://cdn.example/a.mp4', watermark_url: ' https://cdn.example/w.mp4 ' }] }],
+    }, '943'), 'https://cdn.example/w.mp4')
+    assert.deepEqual(klingMatchExternalQuery({
+      data: [{ id: '943', status: 'succeeded', external_id: 'vt-1' }, { id: 'other', external_id: 'vt-2' }],
+    }, 'vt-1'), { taskId: '943', externalId: 'vt-1' })
+    const stamped = klingStampExternalTaskId({
+      prompt: '海浪',
+      options: { external_task_id: KLING_EXTERNAL_TASK_PLACEHOLDER, watermark_info: { enabled: true } },
+    }, 'vt-fixed')
+    assert.equal(stamped.externalTaskId, 'vt-fixed')
+    assert.equal((stamped.body.options as { external_task_id: string }).external_task_id, 'vt-fixed')
+    assert.equal(klingStampExternalTaskId({ prompt: '海浪' }, 'vt-fixed').externalTaskId, null)
+    assert.match(klingNewExternalTaskId(1, 0.5), /^videotest-/)
+    const list = klingReadTaskList({
+      code: 0,
+      data: { result: [{ id: '1', status: 'succeeded' }], count: 1, next_cursor: '', has_more: false },
+    })
+    assert.deepEqual(list, { code: 0, rows: 1, count: 1, cursor: '', hasMore: false })
+    assert.equal(klingReadTaskList({ code: 0, data: { id: '1', status: 'submitted' } }).rows, null)
   })
 })
 
@@ -206,7 +274,7 @@ describe('klingBuildChecks', () => {
     assert.equal(ok.find(item => item.name === '分辨率')?.pass, true)
     assert.equal(ok.find(item => item.name === '时长')?.pass, true)
     assert.equal(ok.find(item => item.name === '宽高比')?.pass, true)
-    assert.equal(ok.some(item => item.name === 'usage'), false)
+    assert.equal(ok.find(item => item.name === 'usage')?.pass, false)
     assert.equal(ok.some(item => item.name === '官方域名'), false)
 
     const square = klingBuildChecks(rec({
@@ -221,13 +289,53 @@ describe('klingBuildChecks', () => {
     assert.equal(wrong.find(item => item.name === '时长')?.pass, false)
   })
 
-  it('usage 只记 info，缺失不影响其它项', () => {
-    const withUsage = klingBuildChecks(rec({ usage: { output_duration: 99 } }))
-    const usage = withUsage.find(item => item.name === 'usage')
-    assert.equal(usage?.info, true)
-    assert.equal(usage?.pass, true)
-    assert.equal(usage?.actual, 99)
-    assert.equal(withUsage.filter(item => !item.info).every(item => item.pass), true)
+  it('usage 与请求时长对上，水印和自定义任务 id 按留下的目标核对', () => {
+    const withUsage = klingBuildChecks(rec({ usage: { output_duration: 5 } }))
+    assert.equal(withUsage.find(item => item.name === 'usage')?.pass, true)
+    const mismatch = klingBuildChecks(rec({ usage: { output_duration: 99 } }))
+    assert.equal(mismatch.find(item => item.name === 'usage')?.pass, false)
+    const marked = klingBuildChecks(rec({
+      usage: { output_duration: 5 },
+      targets: {
+        resolution: '720p', ratio: '16:9', duration: 5, watermark: true, watermarkUrl: 'https://cdn.example/w.mp4',
+        externalTaskId: 'vt-1', externalIdEcho: 'vt-1', externalQueryTaskId: '1', externalQueryExternalId: 'vt-1',
+        listHttp: 200, listCode: 0, listRows: 0, listCount: 0, listCursor: '', listHasMore: false,
+      },
+    }))
+    assert.equal(marked.find(item => item.name === '水印地址')?.pass, true)
+    assert.equal(marked.find(item => item.name === 'external_id')?.pass, true)
+    assert.equal(marked.find(item => item.name === 'external_task_ids')?.pass, true)
+    assert.equal(marked.find(item => item.name === '任务列表')?.pass, true)
+    const omittedCursor = klingBuildChecks(rec({
+      usage: { output_duration: 5 },
+      targets: {
+        resolution: '720p', ratio: '16:9', duration: 5,
+        listHttp: 200, listCode: 0, listRows: 1, listCount: 1, listHasMore: false,
+      },
+    }))
+    assert.equal(omittedCursor.find(item => item.name === '任务列表')?.pass, true)
+    const missingNext = klingBuildChecks(rec({
+      targets: { listHttp: 200, listCode: 0, listRows: 20, listCount: 20, listHasMore: true },
+    }))
+    const listFail = missingNext.find(item => item.name === '任务列表')
+    assert.equal(listFail?.pass, false)
+    assert.match(String(listFail?.actual), /next_cursor/)
+    assert.equal(marked.filter(item => !item.info).every(item => item.pass), true)
+
+    const broken = klingBuildChecks(rec({
+      usage: { output_duration: 9 },
+      targets: {
+        resolution: '720p', ratio: '16:9', duration: 5, watermark: true,
+        externalTaskId: 'vt-1', externalIdEcho: '',
+        listHttp: 200, listCode: 0, listRows: 1, listCount: 1, listHasMore: false,
+      },
+    }))
+    const summary = videoBuildReportSummary([rec({ checks: broken })])
+    assert.equal(summary.capabilities.find(item => item.key === 'watermark')?.level, 'fail')
+    assert.equal(summary.capabilities.find(item => item.key === 'usage')?.level, 'fail')
+    assert.equal(summary.capabilities.find(item => item.key === 'external')?.level, 'fail')
+    assert.equal(summary.capabilities.find(item => item.key === 'taskList')?.level, 'ok')
+    assert.match(summary.overall.headline, /项能力未完整支持/)
 
     const business = klingBuildChecks(rec({
       status: 200, taskStatus: null, taskId: null, videoUrl: null, probe: null, ok: false,

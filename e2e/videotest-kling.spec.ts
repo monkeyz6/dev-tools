@@ -12,13 +12,19 @@ const KLING_CASES = [
   '文生 · 720p · 16:9 · 5s',
   '首帧 · 720p · 5s',
   '文生 · 1080p · 16:9 · 5s',
-  '首尾帧 · 720p · 5s',
+  '首中尾帧 · 720p · 5s',
   '文生 · 720p · 16:9 · 21s',
+  '文生 · 720p · 9:16 · 3s',
+  '文生 · 720p · 16:9 · 默认 10s',
+  '全能参考 · 720p · 5s',
+  '拒绝 · 4k',
+  '拒绝 · 31s',
+  '拒绝 · 2s',
 ]
 
 const FLASH_UNSUPPORTED = [
   '文生 · 1080p · 16:9 · 5s',
-  '首尾帧 · 720p · 5s',
+  '首中尾帧 · 720p · 5s',
   '文生 · 720p · 16:9 · 21s',
 ]
 
@@ -70,7 +76,7 @@ async function runNamedCase(page: import('@playwright/test').Page, name: string)
   await runBtn.click()
 }
 
-test('切到 Kling：五条短片、ainowork 前缀、Flash 三条预期不支持、再切回另外三种接口', async ({ page }) => {
+test('切到 Kling：出片用例和三条拒绝、ainowork 前缀、Flash 三条预期不支持、再切回另外三种接口', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', e => errors.push(String(e)))
   await page.goto('/tools/videotest')
@@ -83,8 +89,8 @@ test('切到 Kling：五条短片、ainowork 前缀、Flash 三条预期不支�
   await expect(page.getByRole('switch')).toHaveCount(0)
   await expect(page.getByTestId('videotest-first-frame')).toBeVisible()
   await expect(page.getByTestId('videotest-last-frame')).toBeVisible()
-  await expect(page.getByTestId('videotest-ref-image')).toHaveCount(0)
-  await expect(page.getByTestId('videotest-ref-video')).toHaveCount(0)
+  await expect(page.getByTestId('videotest-ref-image')).toBeVisible()
+  await expect(page.getByTestId('videotest-ref-video')).toBeVisible()
   await expect(page.getByTestId('videotest-ref-audio')).toHaveCount(0)
   await expect(page.getByTestId('videotest-sensitive-face')).toHaveCount(0)
   for (const name of KLING_CASES) {
@@ -101,6 +107,9 @@ test('切到 Kling：五条短片、ainowork 前缀、Flash 三条预期不支�
   await expect(preview).toContainText('"aspect_ratio": "16:9"')
   await expect(preview).toContainText('"resolution": "720p"')
   await expect(preview).toContainText('"duration": 5')
+  await expect(preview).toContainText('{{external_task_id}}')
+  await expect(preview).toContainText('"enabled": true')
+  await expect(preview).not.toContainText('callback_url')
   await expect(preview).not.toContainText('byteplus')
   await expect(preview).not.toContainText('model_name')
 
@@ -121,6 +130,17 @@ test('切到 Kling：五条短片、ainowork 前缀、Flash 三条预期不支�
   }
   await expect(page.locator('[data-case-name="文生 · 720p · 16:9 · 5s"]').getByText('预期不支持', { exact: true })).toHaveCount(0)
   await expect(page.locator('[data-case-name="首帧 · 720p · 5s"]').getByText('预期不支持', { exact: true })).toHaveCount(0)
+  await expect(page.locator('[data-case-name="文生 · 720p · 9:16 · 3s"]').getByText('预期不支持', { exact: true })).toHaveCount(0)
+  await expect(page.locator('[data-case-name="全能参考 · 720p · 5s"]').getByText('预期不支持', { exact: true })).toHaveCount(0)
+  await expect(page.locator('[data-case-name="拒绝 · 4k"]').getByText('预期拒绝', { exact: true })).toBeVisible()
+  await expect(page.locator('[data-case-name="拒绝 · 2s"]').getByText('预期拒绝', { exact: true })).toBeVisible()
+  await page.getByText('文生 · 720p · 16:9 · 默认 10s', { exact: true }).click()
+  await expect(page.locator('[data-case-name="文生 · 720p · 16:9 · 默认 10s"] textarea')).not.toContainText('"duration"')
+  await page.getByText('全能参考 · 720p · 5s', { exact: true }).click()
+  const omni = page.locator('[data-case-name="全能参考 · 720p · 5s"]')
+  await expect(omni).toContainText('POST /kling/omni-video/kling-4.0-flash')
+  await expect(omni.locator('textarea')).toContainText('"audio": "original"')
+  await expect(omni.locator('textarea')).toContainText('"type": "base_video"')
   await page.getByText('文生 · 1080p · 16:9 · 5s', { exact: true }).click()
   await expect(page.locator('[data-case-name="文生 · 1080p · 16:9 · 5s"]')).toContainText('POST /kling/text-to-video/kling-4.0-flash')
 
@@ -151,11 +171,12 @@ test('Kling mock：api.ainowork.ai 走 /kling，Flash 的 1080p 记已拒绝且�
   const posts: { url: string; body: any; auth: string }[] = []
   const queries: string[] = []
   const blocked: string[] = []
+  let externalId = ''
 
   await page.route('https://cdn.example/**', route => route.fulfill({
     status: 200, contentType: 'video/mp4', headers: CORS, body: 'fakevid',
   }))
-  await page.route(url => /text-to-video|image-to-video|\/tasks|\/api\/v3\/contents\/generations\/tasks|\/byteplus\//.test(String(url)), async route => {
+  await page.route(url => /text-to-video|image-to-video|omni-video|\/tasks|\/api\/v3\/contents\/generations\/tasks|\/byteplus\//.test(String(url)), async route => {
     const u = route.request().url()
     if (route.request().method() === 'OPTIONS') {
       await route.fulfill({ status: 204, headers: CORS })
@@ -176,7 +197,8 @@ test('Kling mock：api.ainowork.ai 走 /kling，Flash 的 1080p 记已拒绝且�
           data: [{
             id: 'task_kling',
             status: 'succeeded',
-            outputs: [{ type: 'video', url: 'https://cdn.example/out.mp4', duration: '5.1' }],
+            external_id: externalId,
+            outputs: [{ type: 'video', url: 'https://cdn.example/out.mp4', watermark_url: 'https://cdn.example/wm.mp4', duration: '5.1' }],
             usage: { output_duration: '5' },
           }],
         }),
@@ -185,6 +207,25 @@ test('Kling mock：api.ainowork.ai 走 /kling，Flash 的 1080p 记已拒绝且�
     }
     const body = route.request().postDataJSON()
     posts.push({ url: u, body, auth: route.request().headers().authorization || '' })
+    if (/\/tasks$/.test(new URL(u).pathname)) {
+      await fulfillCors(route, {
+        status: 200,
+        body: JSON.stringify({
+          code: 0,
+          request_id: 'req-list',
+          data: { result: [], count: 0, next_cursor: '', has_more: false },
+        }),
+      })
+      return
+    }
+    if (body?.options?.external_task_id) externalId = String(body.options.external_task_id)
+    if (body?.settings?.resolution === '4k' || body?.settings?.duration === 31 || body?.settings?.duration === 2) {
+      await fulfillCors(route, {
+        status: 200,
+        body: JSON.stringify({ code: 1201, message: 'invalid parameter', request_id: 'req-illegal' }),
+      })
+      return
+    }
     if (String(u).includes('kling-4.0-flash') && body?.settings?.duration === 21) {
       await fulfillCors(route, {
         status: 200,
@@ -201,7 +242,10 @@ test('Kling mock：api.ainowork.ai 走 /kling，Flash 的 1080p 记已拒绝且�
     }
     await fulfillCors(route, {
       status: 200,
-      body: JSON.stringify({ code: 0, message: 'SUCCEED', request_id: 'req-create', data: { id: 'task_kling', status: 'submitted' } }),
+      body: JSON.stringify({
+        code: 0, message: 'SUCCEED', request_id: 'req-create',
+        data: { id: 'task_kling', status: 'submitted', external_id: body?.options?.external_task_id || '' },
+      }),
     })
   })
 
@@ -215,11 +259,17 @@ test('Kling mock：api.ainowork.ai 走 /kling，Flash 的 1080p 记已拒绝且�
   await expect(t2v.getByText(/✓ 通过/)).toBeVisible({ timeout: 25_000 })
   expect(posts[0].url).toBe('https://api.ainowork.ai/kling/text-to-video/kling-4.0')
   expect(posts[0].auth).toBe('Bearer sk-test-1234567890')
-  expect(posts[0].body).toEqual({
-    prompt: '海浪拍打礁石，慢动作，电影感',
-    settings: { duration: 5, resolution: '720p', aspect_ratio: '16:9' },
-  })
+  expect(posts[0].body.prompt).toBe('海浪拍打礁石，慢动作，电影感')
+  expect(posts[0].body.settings).toEqual({ duration: 5, resolution: '720p', aspect_ratio: '16:9' })
+  expect(posts[0].body.options.callback_url).toBeUndefined()
+  expect(posts[0].body.options.watermark_info).toEqual({ enabled: true })
+  expect(posts[0].body.options.external_task_id).toMatch(/^videotest-/)
+  expect(posts.some(item => item.url === 'https://api.ainowork.ai/kling/tasks' && item.body?.limit === 20)).toBeTruthy()
+  expect(queries.some(u => u.startsWith('https://api.ainowork.ai/kling/tasks?external_task_ids='))).toBeTruthy()
   expect(queries.some(u => u === 'https://api.ainowork.ai/kling/tasks?task_ids=task_kling')).toBeTruthy()
+  await expect(t2v.getByText('水印地址', { exact: true })).toBeVisible()
+  await expect(t2v.getByText('external_id', { exact: true })).toBeVisible()
+  await expect(t2v.getByText('任务列表', { exact: true })).toBeVisible()
   await expect(t2v.getByText('分辨率', { exact: true })).toBeVisible()
   await expect(t2v.getByText('官方域名')).toHaveCount(0)
   await expect(t2v.getByText('错误结构')).toHaveCount(0)
@@ -252,6 +302,15 @@ test('Kling mock：api.ainowork.ai 走 /kling，Flash 的 1080p 记已拒绝且�
   await expect(long.getByText('✓ 已拒绝')).toBeVisible({ timeout: 20_000 })
   await expect(long.getByText('code 1201')).toBeVisible()
   await expect(long.getByText('错误结构')).toHaveCount(0)
+
+  await inputByLabel(page, '模型编码').fill('kling-4.0')
+  await inputByLabel(page, '模型编码').blur()
+  await runNamedCase(page, '拒绝 · 4k')
+  await expect(page.locator('[data-case-name="拒绝 · 4k"]').getByText('✓ 已拒绝')).toBeVisible({ timeout: 20_000 })
+  expect(posts.some(item => item.body?.settings?.resolution === '4k' && item.body?.settings?.duration === 5)).toBeTruthy()
+  await runNamedCase(page, '拒绝 · 2s')
+  await expect(page.locator('[data-case-name="拒绝 · 2s"]').getByText('✓ 已拒绝')).toBeVisible({ timeout: 20_000 })
+  expect(posts.some(item => item.body?.settings?.duration === 2 && item.body?.settings?.resolution === '720p')).toBeTruthy()
 
   const hist = await readHistoryStore(page, 'videotest')
   expect(hist.length).toBeGreaterThan(0)

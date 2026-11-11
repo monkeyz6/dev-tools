@@ -23,6 +23,7 @@ export type VideoCaseKind =
   | 't2v'
   | 'i2v'
   | 'i2v-frames'
+  | 'kling-omni'
   | 'ref-omni'
   | 'ref-images'
   | 'ref-image-audio'

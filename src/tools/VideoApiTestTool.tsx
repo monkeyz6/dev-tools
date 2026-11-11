@@ -31,8 +31,8 @@ import {
 import type { MinimaxSourceRef } from './video-report/minimax'
 import {
   KLING_CASE_DEFS, KLING_DEFAULT_MODEL, KLING_MODEL_OPTIONS,
-  klingBuildChecks, klingBuildPlan, klingBusinessCode, klingBusinessRejected, klingCapabilityHint, klingExpect, klingExtractRequestId, klingExtractStatus, klingExtractTaskId,
-  klingExtractUsage, klingExtractVideoUrl, klingFormatTaskError, klingQueryEndpoint,
+  klingBuildChecks, klingBuildPlan, klingBusinessCode, klingBusinessRejected, klingCapabilityHint, klingExpect, klingExternalQueryEndpoint, klingExtractExternalId, klingExtractRequestId, klingExtractStatus, klingExtractTaskId,
+  klingExtractUsage, klingExtractVideoUrl, klingExtractWatermarkUrl, klingFormatTaskError, klingMatchExternalQuery, klingNewExternalTaskId, klingQueryEndpoint, klingReadTaskList, klingStampExternalTaskId, klingTaskListBody,
   videoIsKlingPreset, videoKlingPath, videoKlingUrl, videoLooksLikeKlingModel,
 } from './video-report/kling'
 import { videoClassify, videoScoreBucket, videoVerdict, videoWorkbenchExpect } from './video-report/summary'
@@ -2007,6 +2007,8 @@ function VideoApiTestTool() {
     if (remote) rec.targets.outputUri = remote
     const usage = klingExtractUsage(lastJson, rec.taskId)
     if (usage) rec.usage = usage
+    const watermarkUrl = klingExtractWatermarkUrl(lastJson, rec.taskId)
+    if (watermarkUrl) rec.targets.watermarkUrl = watermarkUrl
     klingNoteRequestId(rec, lastJson)
     const taskErr = klingFormatTaskError(lastJson, rec.taskId)
     const failed = videoTaskFailed(rec.taskStatus || '')
@@ -2041,6 +2043,10 @@ function VideoApiTestTool() {
     rec.targets = { ...built.targets }
     rec.skippedRoles = built.skipped
     if (c.editedPreview != null) plan = videoParseEditedPreview(plan, c.editedPreview)
+    const stamped = klingStampExternalTaskId(plan.body, klingNewExternalTaskId())
+    plan = { ...plan, body: stamped.body }
+    if (stamped.externalTaskId) rec.targets.externalTaskId = stamped.externalTaskId
+    if (stamped.watermark) rec.targets.watermark = true
     rec.sentPreview = JSON.stringify(plan.body, null, 2)
 
     const resp = await videoFetch(videoKlingUrl(ch.baseUrl, plan.endpoint), VIDEO_SUBMIT_TIMEOUT_MS, {
@@ -2053,9 +2059,30 @@ function VideoApiTestTool() {
     const json = videoParseJson(text)
     klingNoteRequestId(rec, json)
     const taskId = klingExtractTaskId(json)
+    const echo = klingExtractExternalId(json, taskId)
+    if (echo) rec.targets.externalIdEcho = echo
     if (!taskId) {
       const code = klingBusinessCode(json)
       if (code != null) rec.targets.klingCode = code
+    }
+    if (c.id === 'kling:t2v-720p') {
+      try {
+        const listResp = await videoFetch(videoKlingUrl(ch.baseUrl, '/tasks'), VIDEO_REQUEST_TIMEOUT_MS, {
+          method: 'POST', headers: videoHeaders(apiKey), body: JSON.stringify(klingTaskListBody()),
+        })
+        const listJson = videoParseJson(await listResp.text())
+        const read = klingReadTaskList(listJson)
+        rec.targets.listHttp = listResp.status
+        if (read.code != null) rec.targets.listCode = read.code
+        if (read.rows != null) rec.targets.listRows = read.rows
+        if (read.count != null) rec.targets.listCount = read.count
+        if (read.cursor != null) rec.targets.listCursor = read.cursor
+        if (read.hasMore != null) rec.targets.listHasMore = read.hasMore
+        rec.pollLog.push({ at: Date.now(), status: `任务列表 HTTP ${listResp.status}` })
+      } catch (e: any) {
+        rec.targets.listHttp = 0
+        rec.pollLog.push({ at: Date.now(), status: `任务列表 ${e?.message || '失败'}` })
+      }
     }
     if (resp.status >= 400 || !taskId) {
       rec.ok = false
@@ -2066,6 +2093,19 @@ function VideoApiTestTool() {
     rec.taskId = taskId
     rec.taskStatus = klingExtractStatus(json, taskId) || 'submitted'
     rec.pollLog.push({ at: Date.now(), status: rec.taskStatus })
+
+    if (typeof rec.targets.externalTaskId === 'string' && rec.targets.externalTaskId) {
+      try {
+        const qUrl = videoKlingUrl(ch.baseUrl, klingExternalQueryEndpoint(rec.targets.externalTaskId))
+        const q = await videoFetch(qUrl, VIDEO_REQUEST_TIMEOUT_MS, { headers: { Authorization: `Bearer ${apiKey}` } })
+        const matched = klingMatchExternalQuery(videoParseJson(await q.text()), rec.targets.externalTaskId)
+        if (matched.taskId) rec.targets.externalQueryTaskId = matched.taskId
+        if (matched.externalId) rec.targets.externalQueryExternalId = matched.externalId
+        rec.pollLog.push({ at: Date.now(), status: matched.taskId ? 'external_task_ids' : `external_task_ids HTTP ${q.status}` })
+      } catch (e: any) {
+        rec.pollLog.push({ at: Date.now(), status: `external_task_ids ${e?.message || '失败'}` })
+      }
+    }
 
     const polled = await pollKling(rec, ch, apiKey, json, () => stopRef.current)
     if (polled.stopped) {
@@ -2857,7 +2897,7 @@ function VideoApiTestTool() {
             : apiType === 'minimax'
               ? '默认仍是火山方舟官方文档的示例素材。链接由网关或 MiniMax 服务端拉取，需公网可匿名访问。参考图张数用例只重复左栏参考图；图+视频+音频那条三个都要有。缺了不发送。'
               : apiType === 'kling'
-                ? '只发首帧和尾帧。默认仍是火山方舟示例图，由可灵或网关的服务器拉取，需公网可匿名访问。空了不发送。'
+                ? '首帧、尾帧、参考图、参考视频。中间帧复用参考图；全能参考里参考视频会同时当作特征视频和待编辑视频。默认仍是火山方舟示例，由可灵或网关的服务器拉取。空了不发送。'
                 : '默认是火山方舟官方文档的示例素材。链接由网关服务端拉取：需公网可匿名访问（Wikimedia 等对非浏览器 UA / 数据中心 IP 会 403、429），图片宽高 ≥300px、宽高比 0.4~2.5。'}
         </p>
         <div className="flex flex-col gap-3">
@@ -2869,13 +2909,10 @@ function VideoApiTestTool() {
             <Label className="block mb-1.5">尾帧</Label>
             <CustomInput value={urls.lastFrame} onChange={v => setUrls(u => ({ ...u, lastFrame: v }))} placeholder="https://…" />
           </div>
-          {apiType !== 'kling' && (
           <div data-testid="videotest-ref-image">
             <Label className="block mb-1.5">参考图</Label>
             <CustomInput value={urls.refImage} onChange={v => setUrls(u => ({ ...u, refImage: v }))} placeholder="https://…" />
           </div>
-          )}
-          {apiType !== 'kling' && (
           <div data-testid="videotest-ref-video">
             <Label className="block mb-1.5">参考视频</Label>
             <CustomInput value={urls.refVideo} onChange={v => setUrls(u => ({ ...u, refVideo: v }))} placeholder="https://…" onBlur={probeRefVideo} />
@@ -2893,7 +2930,6 @@ function VideoApiTestTool() {
                 onError={e => { void recoverPlayableVideo(e.currentTarget, urls.refVideo.trim()) }} />
             )}
           </div>
-          )}
           {(apiType === 'seedance' || apiType === 'minimax') && (
           <div data-testid="videotest-ref-audio">
             <Label className="block mb-1.5">参考音频</Label>

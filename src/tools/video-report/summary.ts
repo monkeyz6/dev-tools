@@ -26,7 +26,7 @@ export function videoWorkbenchExpect(hasResult: boolean, stored: VideoExpect | u
   return live
 }
 
-const VIDEO_CAPABILITY_ORDER = ['request', 'task', 'prompt', 'taskType', 'videoUrl', 'officialHost', 'probe', 'resolution', 'duration', 'ratio', 'audio', 'echo', 'lastFrame', 'draft', 'reject', 'material'] as const
+const VIDEO_CAPABILITY_ORDER = ['request', 'task', 'prompt', 'taskType', 'videoUrl', 'officialHost', 'probe', 'resolution', 'duration', 'ratio', 'audio', 'echo', 'watermark', 'usage', 'external', 'taskList', 'lastFrame', 'draft', 'reject', 'material'] as const
 const VIDEO_CAPABILITY_LABEL: Record<string, string> = {
   request: '接口连通',
   task: '任务成功',
@@ -40,6 +40,10 @@ const VIDEO_CAPABILITY_LABEL: Record<string, string> = {
   ratio: '宽高比',
   audio: '音轨',
   echo: '参数回显',
+  watermark: '水印地址',
+  usage: '用量对账',
+  external: '自定义任务 id',
+  taskList: '任务列表',
   lastFrame: '返回尾帧',
   draft: '样片复用',
   reject: '拒绝 / 审核',
@@ -59,6 +63,10 @@ function videoCapabilityKey(rawName: string): string | null {
   if (rawName === '宽高比') return 'ratio'
   if (rawName === '音轨') return 'audio'
   if (rawName.endsWith('回显')) return 'echo'
+  if (rawName === '水印地址') return 'watermark'
+  if (rawName === 'usage') return 'usage'
+  if (rawName === 'external_id' || rawName === 'external_task_ids') return 'external'
+  if (rawName === '任务列表') return 'taskList'
   if (rawName.startsWith('尾帧')) return 'lastFrame'
   if (rawName.startsWith('样片复用')) return 'draft'
   if (rawName === '预期拒绝' || rawName === '预期不支持') return 'reject'
