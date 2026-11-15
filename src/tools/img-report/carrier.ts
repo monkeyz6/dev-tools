@@ -50,7 +50,7 @@ export function imgExpectedCarrier(
     if (rf === 'url') return 'http-url'
     return null
   }
-  if (apiType === 'grok' || apiType === 'seedream' || apiType === 'volcanoArk') {
+  if (apiType === 'grok' || apiType === 'seedream' || apiType === 'volcanoArk' || apiType === 'minimax') {
     if (rf === 'b64_json') return 'b64_json'
     if (rf === 'url' || rf === '') return 'http-url'
     return null
@@ -201,7 +201,8 @@ function carrierPasses(expected: ImgExpectedCarrier, carrier: EffectiveCarrier, 
   if (expected === 'http-url') return carrier === 'http-url'
   if (expected === 'inline') return carrier === 'inline' || carrier === 'inline_prefixed'
   if (carrier === 'b64_json') return true
-  if (carrier === 'b64_prefixed') return apiType !== 'grok'
+  // Grok 与 MiniMax 的 b64_json 都是原始 base64，不接受 data: 前缀。
+  if (carrier === 'b64_prefixed') return apiType !== 'grok' && apiType !== 'minimax'
   return false
 }
 

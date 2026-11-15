@@ -6,7 +6,7 @@ import { historyDbGetAll, historyDbPutOne, historyDbDeleteOne, historyDbDeleteMa
 import { useDebouncedPersist } from '../shared/use-debounced-persist'
 import { uniqueCopyName } from '../shared/channel-copy'
 import { IMG_API_LABEL, imgFmtTime } from './img-report/types'
-import type { ImgApiType, ImgC2paResult, ImgCarrier, ImgCheck, ImgGeminiEndpoint, ImgGenerateContentMeta, ImgInteractionMeta, ImgOpenAiEcho, ImgRecImage, ImgRecord } from './img-report/types'
+import type { ImgApiType, ImgC2paResult, ImgCarrier, ImgCheck, ImgGeminiEndpoint, ImgGenerateContentMeta, ImgInteractionMeta, ImgMinimaxEcho, ImgOpenAiEcho, ImgRecImage, ImgRecord } from './img-report/types'
 import { imgC2paIncomplete, imgC2paPending, imgC2paUnreadable } from './img-report/c2pa'
 import ImgC2paLine from './img-report/C2paLine'
 import { imgClassify, imgExpectedRejected, imgVerdict } from './img-report/summary'
@@ -14,6 +14,7 @@ import { imgCarrierCheck, imgClassifyGeminiPart, imgClassifyOpenAiImage, sniffIm
 import { IMG_NANO_TIER_TOKENS, imgInteractionChecks, imgParseInteraction } from './img-report/interactions'
 import { imgGenerateContentExtraChecks, imgGenerateContentGrounded, imgGenerateContentImageTokens, imgIsThoughtPart } from './img-report/generate-content'
 import { imgCountGifFrames, imgGptImageChecks, imgGptImageFamily, imgGptQualityRejected, imgParseOpenAiEcho, imgPickPriceModel } from './img-report/gpt-image'
+import { IMG_MINIMAX_CASES, IMG_MINIMAX_MODEL, IMG_MINIMAX_PRICE_SEED, IMG_MINIMAX_RATE_TIERS, imgMinimaxChecks, imgMinimaxHasSplit, imgMinimaxPath, imgMinimaxQuote, imgMinimaxRates, imgMinimaxRequest, imgMinimaxTargets, imgMinimaxUrl, imgParseMinimaxEcho } from './img-report/minimax'
 import type { ImgGptImageFamily } from './img-report/gpt-image'
 import { imgGroupBatches, imgTrimByBatch } from './img-report/batches'
 import type { ImgBatch } from './img-report/batches'
@@ -149,6 +150,8 @@ const IMG_DEFAULT_PRICES: ImgPrice[] = [
   { model: 'doubao-seedream-5-0-lite', tier: 'default', usd: 0.035, note: '火山引擎 · Lite 单价' },
   { model: 'seedream-5-0-pro', tier: '1K', usd: 0.045, note: '≤2.36MP' },
   { model: 'seedream-5-0-pro', tier: '2K', usd: 0.09, note: '>2.36MP' },
+  // MiniMax-H3-Image（platform.minimax.io 定价，2026-11-10）。单位是美元/百万 token，不是每张。
+  ...IMG_MINIMAX_RATE_TIERS.map(row => ({ model: IMG_MINIMAX_MODEL, tier: row.tier, usd: row.usd, note: row.note })),
 ]
 // 老的价格表存在 IndexedDB 里时不会自动带上新模型：每个种子只补一次（标识记在 IMG_PRICES_SEEDED_KEY），
 // 补的时候按 model+tier 只加缺的行；补过之后用户删掉的行不再被补回来。
@@ -175,17 +178,20 @@ function imgWithNanoBananaPrices(prices: ImgPrice[]): ImgPrice[] {
 function imgWithGpt26Prices(prices: ImgPrice[]): ImgPrice[] {
   return imgWithSeededPrices(prices, IMG_PRICE_SEED_GPT26, d => d.model.startsWith('gpt-image-2.6-'))
 }
+function imgWithMinimaxPrices(prices: ImgPrice[]): ImgPrice[] {
+  return imgWithSeededPrices(prices, IMG_MINIMAX_PRICE_SEED, d => d.model === IMG_MINIMAX_MODEL)
+}
 function imgLoadPrices(): ImgPrice[] {
   if (typeof window === 'undefined') return []
   try {
     const raw = kvGet(IMG_PRICES_KEY)
     if (raw) {
       const p = JSON.parse(raw)
-      if (Array.isArray(p)) return imgWithGpt26Prices(imgWithNanoBananaPrices(p))
+      if (Array.isArray(p)) return imgWithMinimaxPrices(imgWithGpt26Prices(imgWithNanoBananaPrices(p)))
     }
   } catch { /* ignore */ }
   // 全新安装：默认表已含种子，标记为已补，之后用户删行不会被补回
-  try { kvSet(IMG_PRICES_SEEDED_KEY, JSON.stringify([IMG_PRICE_SEED_NANO, IMG_PRICE_SEED_GPT26])) } catch { /* ignore */ }
+  try { kvSet(IMG_PRICES_SEEDED_KEY, JSON.stringify([IMG_PRICE_SEED_NANO, IMG_PRICE_SEED_GPT26, IMG_MINIMAX_PRICE_SEED])) } catch { /* ignore */ }
   return JSON.parse(JSON.stringify(IMG_DEFAULT_PRICES))
 }
 function imgSavePrices(p: ImgPrice[]) { try { kvSet(IMG_PRICES_KEY, JSON.stringify(p)) } catch { /* ignore */ } }
@@ -236,7 +242,7 @@ async function imgHeldC2paIds(): Promise<Set<string> | null> {
 }
 
 const IMG_PLACEHOLDER_MODEL: Record<ImgApiType, string> = {
-  openai: 'gpt-image-2', grok: 'grok-imagine-image-quality', gemini: 'gemini-3-pro-image', seedream: 'doubao-seedream-5-0-pro', volcanoArk: 'doubao-seedream-5-0-pro',
+  openai: 'gpt-image-2', grok: 'grok-imagine-image-quality', gemini: 'gemini-3-pro-image', seedream: 'doubao-seedream-5-0-pro', volcanoArk: 'doubao-seedream-5-0-pro', minimax: IMG_MINIMAX_MODEL,
 }
 
 const ZEROFA_ARK_BASE_URL = 'https://api.fornai.im/ark'
@@ -304,6 +310,7 @@ const IMG_TEST_SETS: Record<ImgApiType, ImgCaseDef[]> = {
     { name: '原生固定 Seed', desc: 'seed=42 原样透传', params: { size: '1K', response_format: 'url', output_format: 'png', watermark: false, seed: 42 } },
     { name: '原生参考图', desc: 'image 参数原样透传', params: { size: '2048x2048', response_format: 'url', output_format: 'png', watermark: false, seed: -1 }, needRef: true, prompt: '基于输入图生成写实风格头像' },
   ],
+  minimax: IMG_MINIMAX_CASES,
 }
 
 // gemini-nano-banana-2.1 专属：走官方 Interactions，目标是核对「渠道是否与官方一致」，不追求全覆盖。
@@ -395,6 +402,8 @@ interface ImgPlan {
   complexityDefault?: boolean
   /** 不随请求发送。markup 透明层与合成首图共用这个边长。 */
   markupSide?: number
+  /** 不随请求发送。发送和预览都按渠道根套一次 /minimax。 */
+  minimaxGateway?: boolean
 }
 
 function imgUid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7) }
@@ -628,6 +637,8 @@ function imgResolveTierKey(type: ImgApiType, body: any): string {
   return 'default'
 }
 function imgLookupPrice(model: string, type: ImgApiType, body: any, prices: ImgPrice[]): { usd: number; tier: string; note: string; inputUsd: number } | null {
+  // MiniMax 按响应 usage 计，单价在价格表里是美元/百万 token，不能乘张数。
+  if (type === 'minimax') return null
   if (!model || !prices.length) return null
   // nano 2.1 带前缀时仍按官方 id。gpt-image 先认模型框原文，没有再去掉前缀和日期。
   const key = imgIsNanoBanana21(model) ? IMG_NANO_BANANA_21 : imgPickPriceModel(model, prices.map(p => p.model))
@@ -761,6 +772,14 @@ function imgBuildPlan(type: ImgApiType, model: string, prompt: string, params: I
     const body = { contents: [{ parts }], generationConfig: { imageConfig: { aspectRatio: params.aspectRatio, imageSize: params.imageSize } } }
     return { kind: 'json', endpoint: `/v1/models/${encodeURIComponent(model)}:generateContent`, method: 'POST', headers: { 'x-goog-api-key': '{{APIKEY}}', 'Content-Type': 'application/json' }, body }
   }
+  if (type === 'minimax') {
+    const req = imgMinimaxRequest(model, prompt, params, refCount)
+    return {
+      kind: 'json', endpoint: req.endpoint, method: 'POST',
+      headers: { Authorization: '{{APIKEY}}', 'Content-Type': 'application/json' },
+      body: req.body, minimaxGateway: true,
+    }
+  }
   const body: any = {
     model, prompt, size: params.size, response_format: params.response_format || 'url',
     output_format: params.output_format || 'png', watermark: !!params.watermark,
@@ -875,6 +894,7 @@ function imgDataUriBytes(dataUri: string): Uint8Array | null {
 function imgDeriveTargets(type: ImgApiType, plan: ImgPlan): Record<string, any> {
   const t: Record<string, any> = {}
   const body = plan.kind === 'json' ? plan.body : (plan.multipart?.fields) || {}
+  if (type === 'minimax') Object.assign(t, imgMinimaxTargets(body))
   if (type === 'openai' || type === 'seedream' || type === 'volcanoArk') {
     const s = body.size
     if (typeof s === 'string' && /^\d+x\d+$/i.test(s)) { const [w, h] = s.toLowerCase().split('x').map(Number); t.wReq = w; t.hReq = h; t.sizeReq = s }
@@ -950,7 +970,7 @@ function imgRequestId(headers: Record<string, string>, text: string, httpOk: boo
 }
 
 async function imgExecutePlan(plan: ImgPlan, channel: { baseUrl: string; apiKey: string }, refs: ImgRef[]) {
-  const url = channel.baseUrl + plan.endpoint
+  const url = plan.minimaxGateway ? imgMinimaxUrl(channel.baseUrl, plan.endpoint) : channel.baseUrl + plan.endpoint
   const headers: Record<string, string> = {}
   for (const k in plan.headers) {
     headers[k] = plan.headers[k].replace('{{APIKEY}}', k.toLowerCase() === 'x-goog-api-key' ? channel.apiKey : 'Bearer ' + channel.apiKey)
@@ -1010,6 +1030,8 @@ interface ImgParsedResponse {
   generateContent?: ImgGenerateContentMeta
   /** OpenAI images 响应顶层的参数回显与 usage */
   openaiEcho?: ImgOpenAiEcho
+  /** MiniMax-H3-Image 的 size / output_format / usage */
+  minimaxEcho?: ImgMinimaxEcho
 }
 function imgParseResponse(type: ImgApiType, text: string, headers: Record<string, string>, httpStatus: number, ok: boolean, fmtHint: string | undefined): ImgParsedResponse {
   const out: ImgParsedResponse = { ok, httpStatus, headers, images: [], rawSnippet: text, error: null }
@@ -1054,6 +1076,7 @@ function imgParseResponse(type: ImgApiType, text: string, headers: Record<string
     }
   } else {
     if (type === 'openai') out.openaiEcho = imgParseOpenAiEcho(json)
+    if (type === 'minimax') out.minimaxEcho = imgParseMinimaxEcho(json)
     const arr = json.data || []
     // data[] 里没有 url / b64_json 的项（如只有 revised_prompt）不算图
     out.images = []
@@ -1260,6 +1283,9 @@ function imgBuildChecks(rec: ImgRecord): ImgCheck[] {
   }
   if (rec.apiType === 'openai') {
     c.push(...imgGptImageChecks({ targets: t, echo: rec.openaiEcho, model: rec.model, images: rec.images }))
+  }
+  if (rec.apiType === 'minimax') {
+    c.push(...imgMinimaxChecks({ targets: t, echo: rec.minimaxEcho, images: rec.images }))
   }
   if (t.generateContent || (t.searchReq && !t.interactions)) {
     c.push(...imgGenerateContentExtraChecks({
@@ -1644,7 +1670,7 @@ const ImgHistoryPane = React.memo(function ImgHistoryPane({
       </div>
       <div className="flex items-center gap-3 flex-wrap mb-3">
         <div className="w-44"><CustomSelect value={fChannel} onChange={onFChannel} options={[{ value: '', label: '全部渠道' }, ...channels.map(c => ({ value: c.name, label: c.name }))]} /></div>
-        <div className="w-36"><CustomSelect value={fApiType} onChange={onFApiType} options={[{ value: '', label: '全部接口' }, { value: 'openai', label: 'OpenAI' }, { value: 'grok', label: 'Grok' }, { value: 'gemini', label: 'Gemini' }, { value: 'seedream', label: 'Seedream' }]} /></div>
+        <div className="w-36"><CustomSelect value={fApiType} onChange={onFApiType} options={[{ value: '', label: '全部接口' }, { value: 'openai', label: 'OpenAI' }, { value: 'grok', label: 'Grok' }, { value: 'gemini', label: 'Gemini' }, { value: 'seedream', label: 'Seedream' }, { value: 'minimax', label: 'MiniMax' }]} /></div>
         <div className="w-48"><CustomSelect value={fModel} onChange={onFModel} options={[{ value: '', label: '全部模型' }, ...histModels.map(m => ({ value: m, label: m }))]} /></div>
         <div className="w-36"><CustomSelect value={fResult} onChange={onFResult} options={[{ value: '', label: '全部结果' }, { value: 'pass', label: '✓ 通过' }, { value: 'fail', label: '✕ 未通过' }, { value: 'error', label: '! 请求失败' }]} /></div>
       </div>
@@ -2121,6 +2147,7 @@ function ImgApiTestTool() {
       if (parsed.interaction) rec.interaction = parsed.interaction
       if (parsed.generateContent) rec.generateContent = parsed.generateContent
       if (parsed.openaiEcho) rec.openaiEcho = parsed.openaiEcho
+      if (parsed.minimaxEcho) rec.minimaxEcho = parsed.minimaxEcho
       rec.ok = parsed.ok
       rec.error = parsed.error
       const shownResponse = imgResponseForDisplay(parsed.rawSnippet)
@@ -2170,6 +2197,18 @@ function ImgApiTestTool() {
         rec.returnedN = 0
       }
       rec.durationMs = Math.round(performance.now() - t0)
+      if (apiType === 'minimax' && parsed.ok && parsed.minimaxEcho) {
+        const rates = imgMinimaxRates(prices)
+        const quote = imgMinimaxQuote(parsed.minimaxEcho, rates, m)
+        if (quote) {
+          rec.price = {
+            usd: quote.usd, tier: 'usage', note: quote.note, count: 1,
+            cny: +(quote.usd * rateRef.current).toFixed(4),
+          }
+        } else if (imgMinimaxHasSplit(parsed.minimaxEcho) && !rates) {
+          rec.targets.minimaxNoRate = true
+        }
+      }
       rec.checks = imgBuildChecks(rec)
       const v = imgVerdict(rec.checks)
       c.status = imgExpectedRejected(rec) ? 'pass' : rec.ok ? (v.level === 'ok' ? 'pass' : 'fail') : 'error'
@@ -2499,6 +2538,10 @@ function ImgApiTestTool() {
               {c.needRef && <Badge>参考图</Badge>}
               {c.expect === 'unsupported' && <Badge color="warn">预期不支持</Badge>}
               {!hidePrices && price && priceTag(price, nMult, imgRefCountFor(c, refImages.length))}
+              {!hidePrices && apiType === 'minimax' && (
+                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono whitespace-nowrap" title="官方按 token 计费。跑完用响应里的 usage 拆分计算，不使用每张例价。"
+                  style={{ background: 'var(--s1)', color: 'var(--t2)', border: '1px solid var(--border)' }}>跑完按 usage 计</span>
+              )}
             </div>
             <div className="text-[11px] font-mono truncate" style={{ color: 'var(--t3)' }}>{imgEsc(paramSummary)}</div>
           </div>
@@ -2524,7 +2567,7 @@ function ImgApiTestTool() {
                 </div>
               </div>
               <div className="text-[11px] font-mono mb-1.5" style={{ color: 'var(--t3)' }}>
-                {plan.method} {plan.endpoint}{plan.kind === 'multipart' ? '  · multipart/form-data' : ''}
+                {plan.method} {plan.minimaxGateway ? imgMinimaxPath(activeChannel?.baseUrl || '', plan.endpoint) : plan.endpoint}{plan.kind === 'multipart' ? '  · multipart/form-data' : ''}
               </div>
               <CustomTextarea value={preview} mono rows={Math.min(16, preview.split('\n').length + 1)}
                 onChange={v => { c.editedPreview = v; setCases([...cases]) }} />
@@ -2627,6 +2670,7 @@ function ImgApiTestTool() {
               { value: 'grok', label: 'xAI Grok Imagine' },
               { value: 'gemini', label: 'Gemini generateContent' },
               { value: 'seedream', label: '字节 Seedream' },
+              { value: 'minimax', label: 'MiniMax H3 Image' },
             ]} />
           </div>
           <div>

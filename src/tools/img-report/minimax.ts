@@ -1,0 +1,323 @@
+// MiniMax-H3-Image 的请求、尺寸、回显和按 token 估价。纯函数，不依赖 React。
+// 官方文档 platform.minimax.io/docs/guides/image-generation（2026-11-10）。
+// 只覆盖标准版。极速版、image-01、流式和 Context-IR 不在这里。
+
+import type { ImgCheck, ImgMinimaxEcho } from './types'
+import { imgClassifyOpenAiImage } from './carrier'
+
+export const IMG_MINIMAX_MODEL = 'MiniMax-H3-Image'
+export const IMG_MINIMAX_PRICE_SEED = 'minimax-h3-image-v1'
+export const IMG_MINIMAX_GENERATIONS = '/v1/images/generations'
+export const IMG_MINIMAX_EDITS = '/v1/images/edits'
+
+/** 价格表三档，单位是美元/百万 token。标准版官方标价。 */
+export const IMG_MINIMAX_RATE_TIERS = [
+  { tier: 'text_in', usd: 2.3, note: '官方 · 美元/百万 token · 文本输入' },
+  { tier: 'image_in', usd: 1.5, note: '官方 · 美元/百万 token · 图片输入' },
+  { tier: 'image_out', usd: 3.8, note: '官方 · 美元/百万 token · 图片输出' },
+] as const
+
+/**
+ * area × 比例的官方输出像素。1K 只公布了 1024×1024 的目标面积，非 1:1 不发明尺寸。
+ * 2K / 4K 取输出尺寸表。没写 area 时官方默认 4K，由调用方决定要不要套默认。
+ */
+const IMG_MINIMAX_PIXELS: Record<string, Record<string, [number, number]>> = {
+  '1K': { '1:1': [1024, 1024] },
+  '2K': {
+    '1:1': [2048, 2048],
+    '4:3': [2368, 1760],
+    '3:4': [1760, 2368],
+    '16:9': [2720, 1536],
+    '9:16': [1536, 2720],
+    '3:1': [3552, 1184],
+    '1:3': [1184, 3552],
+  },
+  '4K': {
+    '1:1': [4096, 4096],
+    '4:3': [4736, 3552],
+    '3:4': [3552, 4736],
+    '16:9': [5472, 3072],
+    '9:16': [3072, 5472],
+    '3:1': [7104, 2368],
+    '1:3': [2368, 7104],
+  },
+}
+
+export interface ImgMinimaxCaseDef {
+  name: string
+  desc: string
+  params: Record<string, string | number>
+  needRef?: boolean
+  prompt?: string
+  synthRefs?: { count: number; mime: 'image/png' | 'image/jpeg' | 'image/webp'; size?: number }
+  expect?: 'unsupported'
+}
+
+const K1 = { aspect_ratio: '1:1', area: '1K', n: 1 }
+
+export const IMG_MINIMAX_CASES: ImgMinimaxCaseDef[] = [
+  { name: '1K · 1:1', desc: 'aspect_ratio=1:1，area=1K。官方目标面积 1024×1024，精确核对，不写 size。', params: { ...K1 } },
+  { name: '2K · 16:9', desc: 'aspect_ratio=16:9，area=2K。官方表 2720×1536。', params: { aspect_ratio: '16:9', area: '2K', n: 1 } },
+  { name: '4K · 1:1', desc: 'aspect_ratio=1:1，area=4K。官方表 4096×4096。清单价大约 $0.07，不含限时折扣。', params: { aspect_ratio: '1:1', area: '4K', n: 1 } },
+  { name: '精确像素 2720×1536', desc: '只写 size=2720x1536，不写 aspect_ratio 和 area。', params: { size: '2720x1536', n: 1 } },
+  { name: 'output_format=png · 1K', desc: '1K · 1:1，output_format=png。文件头须是 png；响应回显不一致算未通过。', params: { ...K1, output_format: 'png' } },
+  { name: 'output_format=webp · 1K', desc: '1K · 1:1，output_format=webp。文件头须是 webp。', params: { ...K1, output_format: 'webp' } },
+  { name: 'response_format=b64_json · 1K', desc: '1K · 1:1，response_format=b64_json。载体须是原始 base64，不接受 data: 前缀。', params: { ...K1, response_format: 'b64_json' } },
+  { name: 'n=2 · 1K', desc: '1K · 1:1，n=2。两张都要 1024×1024。', params: { ...K1, n: 2 } },
+  {
+    name: '参考图编辑 · 1K',
+    desc: 'POST /v1/images/edits。一张画布合成图放进 images[0].image_url，1K · 1:1。',
+    params: { ...K1 },
+    needRef: true,
+    synthRefs: { count: 1, mime: 'image/png' },
+    prompt: '把这张图改成水彩画风格，保留主体',
+  },
+  {
+    name: '拒绝 · 尺寸与比例同时写',
+    desc: 'size=2720x1536 同时写 aspect_ratio=16:9。官方返回 400。4xx 算通过，2xx 出图算未通过。',
+    params: { size: '2720x1536', aspect_ratio: '16:9', n: 1 },
+    expect: 'unsupported',
+  },
+]
+
+/** 整段 baseUrl 里出现 oinone 或 ainowork（忽略大小写）才走网关的 /minimax 前缀。与视频测试同一条规则。 */
+export function imgNeedsMinimaxPrefix(baseUrl: string): boolean {
+  return /oinone|ainowork/i.test(baseUrl)
+}
+
+function minimaxRootHasPrefix(root: string): boolean {
+  return /\/minimax(\/|$)/i.test(root)
+}
+
+/**
+ * 把图片路径接到渠道根上。
+ * 需要前缀且路径里还没有 /minimax 段时，在根末尾插入一次；已有则不再加。
+ * 官方 api.minimax.io / api.minimax.cn 不含 oinone、ainowork，不会插入。
+ * endpoint 本身不要带 /minimax。
+ */
+export function imgMinimaxUrl(baseUrl: string, endpoint: string): string {
+  const root = baseUrl.trim().replace(/\/+$/, '')
+  const ep = endpoint.startsWith('/') ? endpoint : `/${endpoint}`
+  const rooted = imgNeedsMinimaxPrefix(root) && !minimaxRootHasPrefix(root) ? `${root}/minimax` : root
+  return rooted + ep
+}
+
+/** 预览用的路径，不带渠道根。 */
+export function imgMinimaxPath(baseUrl: string, endpoint: string): string {
+  const full = imgMinimaxUrl(baseUrl, endpoint)
+  if (/^https?:\/\//i.test(full)) {
+    try {
+      const u = new URL(full)
+      return u.pathname + u.search
+    } catch { /* 落到下面的相对路径 */ }
+  }
+  return full.startsWith('/') ? full : `/${full}`
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function pixelSize(size: string): { w: number; h: number } | null {
+  const m = /^(\d+)x(\d+)$/i.exec(size)
+  if (!m) return null
+  return { w: Number(m[1]), h: Number(m[2]) }
+}
+
+/** 比例档的官方像素。aspect 为 auto 或空时返回 null（由提示词增强决定）。area 空则按官方默认 4K。 */
+export function imgMinimaxAreaPixels(area: string, aspect: string): { w: number; h: number } | null {
+  const ratio = aspect.trim()
+  if (!ratio || ratio.toLowerCase() === 'auto') return null
+  const tier = (area.trim() || '4K').toUpperCase()
+  const hit = IMG_MINIMAX_PIXELS[tier]?.[ratio]
+  return hit ? { w: hit[0], h: hit[1] } : null
+}
+
+export function imgMinimaxRequest(model: string, prompt: string, params: Record<string, unknown>, refCount: number): { endpoint: string; body: Record<string, unknown> } {
+  const n = Number(params.n)
+  const body: Record<string, unknown> = {
+    model,
+    prompt,
+    n: Number.isInteger(n) && n > 0 ? n : 1,
+  }
+  const size = text(params.size)
+  if (size) body.size = size
+  const aspect = text(params.aspect_ratio)
+  if (aspect) body.aspect_ratio = aspect
+  const area = text(params.area)
+  if (area) body.area = area
+  const output = text(params.output_format)
+  if (output) body.output_format = output
+  const response = text(params.response_format)
+  if (response) body.response_format = response
+  const edit = refCount > 0
+  if (edit) {
+    body.images = Array.from({ length: refCount }, (_, i) => ({ image_url: `__REF_${i + 1}_URL_OR_DATAURI__` }))
+  }
+  return { endpoint: edit ? IMG_MINIMAX_EDITS : IMG_MINIMAX_GENERATIONS, body }
+}
+
+function fieldSet(body: Record<string, unknown>, key: string): boolean {
+  const value = body[key]
+  return value != null && String(value).trim() !== ''
+}
+
+/** 从将要发送的 body 得出校验目标。尺寸和比例（或 area）同时出现时记严格拒绝。 */
+export function imgMinimaxTargets(body: Record<string, unknown> | null | undefined): Record<string, unknown> {
+  const src = body || {}
+  const t: Record<string, unknown> = {}
+  if (!text(src.output_format)) t.formatInfo = true
+  const size = text(src.size)
+  const pixels = pixelSize(size)
+  const aspectSet = fieldSet(src, 'aspect_ratio')
+  const areaSet = fieldSet(src, 'area')
+  if (pixels && (aspectSet || areaSet)) {
+    t.strictReject = true
+    t.rejectCheck = '精确尺寸'
+    return t
+  }
+  if (pixels) {
+    t.wReq = pixels.w
+    t.hReq = pixels.h
+    return t
+  }
+  if (!size || size.toLowerCase() === 'auto') {
+    const fromArea = imgMinimaxAreaPixels(text(src.area), text(src.aspect_ratio))
+    if (fromArea) {
+      t.wReq = fromArea.w
+      t.hReq = fromArea.h
+    }
+  }
+  return t
+}
+
+function num(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+export function imgParseMinimaxEcho(json: unknown): ImgMinimaxEcho {
+  const root = json && typeof json === 'object' ? json as Record<string, unknown> : {}
+  const data = Array.isArray(root.data) ? root.data : []
+  const sizes: (string | null)[] = []
+  for (const item of data) {
+    if (!item || typeof item !== 'object') continue
+    const row = item as { url?: unknown; b64_json?: unknown; size?: unknown }
+    if (!imgClassifyOpenAiImage(row)) continue
+    const size = text(row.size)
+    sizes.push(size || null)
+  }
+  const usage = root.usage && typeof root.usage === 'object' ? root.usage as Record<string, unknown> : null
+  const inputDetails = usage?.input_tokens_details && typeof usage.input_tokens_details === 'object'
+    ? usage.input_tokens_details as Record<string, unknown> : null
+  const outputDetails = usage?.output_tokens_details && typeof usage.output_tokens_details === 'object'
+    ? usage.output_tokens_details as Record<string, unknown> : null
+  return {
+    sizes,
+    outputFormat: text(root.output_format) || null,
+    usage: usage ? {
+      inputTokens: num(usage.input_tokens),
+      outputTokens: num(usage.output_tokens),
+      textTokens: num(inputDetails?.text_tokens),
+      imageInTokens: num(inputDetails?.image_tokens),
+      imageOutTokens: num(outputDetails?.image_tokens),
+    } : null,
+  }
+}
+
+function normSize(value: string): string {
+  return value.trim().toLowerCase().replace(/×/g, 'x').replace(/\s/g, '')
+}
+
+function normFormat(value: string): string {
+  const token = value.trim().toLowerCase()
+  return token === 'jpg' ? 'jpeg' : token
+}
+
+export function imgMinimaxHasSplit(echo: ImgMinimaxEcho | null | undefined): boolean {
+  const u = echo?.usage
+  return !!u && u.textTokens != null && u.imageInTokens != null && u.imageOutTokens != null
+}
+
+export function imgMinimaxChecks(input: {
+  targets: Record<string, unknown>
+  echo: ImgMinimaxEcho | null | undefined
+  images: { w: number; h: number }[]
+}): ImgCheck[] {
+  const { targets: t, echo, images } = input
+  const out: ImgCheck[] = []
+  const sizes = echo?.sizes ?? []
+  const anySize = sizes.some(size => !!size)
+  if (!anySize) {
+    out.push({ name: '参数回显 · size', target: 'data[].size', actual: '响应没有 size', pass: true, info: true })
+  } else {
+    const list = images.length ? images : [{ w: 0, h: 0 }]
+    list.forEach((im, i) => {
+      const tag = list.length > 1 ? `图${i + 1} ` : ''
+      const got = sizes[i] || ''
+      const expect = im.w > 0 && im.h > 0 ? `${im.w}x${im.h}` : ''
+      if (!got) {
+        out.push({ name: tag + '参数回显 · size', target: expect || 'data[].size', actual: '响应没有 size', pass: true, info: true })
+        return
+      }
+      out.push(expect
+        ? { name: tag + '参数回显 · size', target: expect, actual: got, pass: normSize(got) === normSize(expect) }
+        : { name: tag + '参数回显 · size', target: '读到的宽高', actual: `${got}（图片尺寸未读到）`, pass: false })
+    })
+  }
+  const requested = text(t._of)
+  const echoed = echo?.outputFormat || ''
+  out.push(requested && echoed
+    ? { name: '参数回显 · output_format', target: requested, actual: echoed, pass: normFormat(echoed) === normFormat(requested) }
+    : { name: '参数回显 · output_format', target: requested || '—', actual: echoed || '响应没有 output_format', pass: true, info: true })
+  const u = echo?.usage
+  const usageOk = !!u && u.inputTokens != null && u.outputTokens != null
+  out.push({
+    name: '用量字段',
+    target: 'usage.input_tokens / output_tokens',
+    actual: u ? `in ${u.inputTokens ?? '缺失'} / out ${u.outputTokens ?? '缺失'}` : '无 usage',
+    pass: usageOk,
+  })
+  if (usageOk && !imgMinimaxHasSplit(echo)) {
+    out.push({ name: '参数回显 · 估价', target: 'usage 拆分', actual: '用量未拆分，未估价', pass: true, info: true })
+  }
+  if (t.minimaxNoRate) {
+    out.push({ name: '参数回显 · 估价', target: '价格表单价', actual: '价格表没有 MiniMax 单价，未估价', pass: true, info: true })
+  }
+  return out
+}
+
+export interface ImgMinimaxRates { text: number; imageIn: number; imageOut: number }
+
+export function imgMinimaxRates(prices: { model: string; tier: string; usd: number }[]): ImgMinimaxRates | null {
+  const rows = prices.filter(row => row.model === IMG_MINIMAX_MODEL)
+  const pick = (tier: string) => rows.find(row => row.tier === tier)
+  const text = pick('text_in')
+  const imageIn = pick('image_in')
+  const imageOut = pick('image_out')
+  if (!text || !imageIn || !imageOut) return null
+  const rates = { text: +text.usd, imageIn: +imageIn.usd, imageOut: +imageOut.usd }
+  if (![rates.text, rates.imageIn, rates.imageOut].every(n => Number.isFinite(n))) return null
+  return rates
+}
+
+export function imgMinimaxIsListedModel(model: string): boolean {
+  return model.trim().toLowerCase() === IMG_MINIMAX_MODEL.toLowerCase()
+}
+
+/** 用拆分后的 token 和价格表单价估价。拆分或单价缺失时返回 null。 */
+export function imgMinimaxQuote(
+  echo: ImgMinimaxEcho | null | undefined,
+  rates: ImgMinimaxRates | null,
+  model: string,
+): { usd: number; note: string } | null {
+  const u = echo?.usage
+  if (!rates || !u || u.textTokens == null || u.imageInTokens == null || u.imageOutTokens == null) return null
+  const usd = Math.round((u.textTokens * rates.text + u.imageInTokens * rates.imageIn + u.imageOutTokens * rates.imageOut) / 1e6 * 1e6) / 1e6
+  const note = [
+    imgMinimaxIsListedModel(model) ? '按响应 usage 计' : '未单独定价，按 MiniMax-H3-Image 单价估算',
+    `文本 ${u.textTokens} × $${rates.text}/百万`,
+    `输入图 ${u.imageInTokens} × $${rates.imageIn}/百万`,
+    `输出图 ${u.imageOutTokens} × $${rates.imageOut}/百万`,
+  ].join(' · ')
+  return { usd, note }
+}

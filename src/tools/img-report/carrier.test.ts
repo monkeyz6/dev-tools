@@ -48,6 +48,8 @@ describe('imgExpectedCarrier', () => {
     assert.equal(imgExpectedCarrier('grok', 'grok-imagine-image', 'url'), 'http-url')
     assert.equal(imgExpectedCarrier('grok', 'grok-imagine-image', 'b64_json'), 'b64_json')
     assert.equal(imgExpectedCarrier('grok', 'grok-imagine-image', 'weird'), null)
+    assert.equal(imgExpectedCarrier('minimax', 'MiniMax-H3-Image', undefined), 'http-url')
+    assert.equal(imgExpectedCarrier('minimax', 'MiniMax-H3-Image', 'b64_json'), 'b64_json')
     assert.equal(imgExpectedCarrier('seedream', 'doubao-seedream-5-0-pro', undefined), 'http-url')
     assert.equal(imgExpectedCarrier('volcanoArk', 'doubao-seedream-5-0-pro', 'b64_json'), 'b64_json')
   })
@@ -156,6 +158,9 @@ describe('imgCarrierCheck', () => {
     })
     assert.equal(prefixed?.pass, false)
     assert.equal(prefixed?.actual, 'b64_json（带 data: 前缀）')
+    assert.equal(imgCarrierCheck({
+      apiType: 'minimax', model: 'MiniMax-H3-Image', responseFormat: 'b64_json', images: [image('b64_prefixed')],
+    })?.pass, false)
     assert.equal(imgCarrierCheck({
       apiType: 'grok', model: 'grok-imagine-image', responseFormat: 'url', images: [image('http-url', 'https://imgen.x.ai/a.png')],
     })?.pass, true)

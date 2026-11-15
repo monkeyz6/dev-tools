@@ -2,10 +2,10 @@
 // 单独成文件是为了让 summary.ts / ImgReportView.tsx 复用这些类型而不反向 import
 // ImgApiTestTool.tsx（工具文件要 import 这两个模块的值，反向引用会成环）。
 
-export type ImgApiType = 'openai' | 'grok' | 'gemini' | 'seedream' | 'volcanoArk'
+export type ImgApiType = 'openai' | 'grok' | 'gemini' | 'seedream' | 'volcanoArk' | 'minimax'
 
 export const IMG_API_LABEL: Record<ImgApiType, string> = {
-  openai: 'OpenAI', grok: 'Grok', gemini: 'Gemini', seedream: 'Seedream', volcanoArk: 'ZeroFA /ark',
+  openai: 'OpenAI', grok: 'Grok', gemini: 'Gemini', seedream: 'Seedream', volcanoArk: 'ZeroFA /ark', minimax: 'MiniMax',
 }
 
 /** 成图落在哪个字段。历史会丢掉 dataUri，所以解析时就把这一档记在图片上。 */
@@ -91,6 +91,22 @@ export interface ImgInteractionMeta {
   prevId?: string | null
 }
 
+/** MiniMax-H3-Image 同步响应里的尺寸回显、输出格式和 usage。旧记录没有。 */
+export interface ImgMinimaxUsage {
+  inputTokens: number | null
+  outputTokens: number | null
+  textTokens: number | null
+  imageInTokens: number | null
+  imageOutTokens: number | null
+}
+
+export interface ImgMinimaxEcho {
+  /** 与解析出来的图片对齐。该项没有 size 时为 null。 */
+  sizes: (string | null)[]
+  outputFormat: string | null
+  usage: ImgMinimaxUsage | null
+}
+
 /** OpenAI images 响应顶层的参数回显与用量。字段缺失为 null。 */
 export interface ImgOpenAiEcho {
   quality: string | null
@@ -144,6 +160,8 @@ export interface ImgRecord {
   generateContent?: ImgGenerateContentMeta
   /** OpenAI images 响应的回显与 usage。旧记录没有，回显 / usage 校验整段跳过。 */
   openaiEcho?: ImgOpenAiEcho
+  /** MiniMax-H3-Image 的 size / output_format / usage。旧记录没有。 */
+  minimaxEcho?: ImgMinimaxEcho
 }
 
 export function imgFmtTime(ts: number) {

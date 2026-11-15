@@ -1,0 +1,94 @@
+import { test, expect } from '@playwright/test'
+
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': '*' }
+
+async function addChannel(page: any, name: string, baseUrl: string) {
+  await page.getByText('图片接口测试').click()
+  await page.getByRole('button', { name: '渠道管理', exact: true }).click()
+  await page.getByPlaceholder('例如：主线-oinone').fill(name)
+  await page.getByPlaceholder('https://api.oinone.top').fill(baseUrl)
+  await page.getByPlaceholder('sk-xxxxxxxx').fill('sk-test-1234567890')
+  await page.getByRole('button', { name: '保存渠道' }).click()
+  await page.getByRole('button', { name: '批量测试', exact: true }).click()
+}
+
+async function openMinimax(page: any) {
+  await page.getByRole('button', { name: /OpenAI images/ }).click()
+  await page.getByText('MiniMax H3 Image', { exact: true }).click()
+  await page.getByPlaceholder('MiniMax-H3-Image').fill('MiniMax-H3-Image')
+  await page.getByPlaceholder('MiniMax-H3-Image').blur()
+}
+
+test('MiniMax-H3-Image：oinone 加 /minimax，1K 按 usage 通过，尺寸冲突 400 算已拒绝', async ({ page }) => {
+  const seen: { url: string; headers: Record<string, string>; body: any }[] = []
+  await page.goto('/')
+  const pngB64 = await page.evaluate(() => {
+    const c = document.createElement('canvas')
+    c.width = 1024
+    c.height = 1024
+    const ctx = c.getContext('2d')!
+    ctx.fillStyle = '#22cc66'
+    ctx.fillRect(0, 0, 1024, 1024)
+    return c.toDataURL('image/png').split(',')[1]
+  })
+  await page.route('**/v1/images/generations', async route => {
+    const headers = await route.request().allHeaders()
+    const body = route.request().postDataJSON()
+    seen.push({ url: route.request().url(), headers, body })
+    if (body?.size && body?.aspect_ratio) {
+      await route.fulfill({
+        status: 400, contentType: 'application/json', headers: CORS,
+        body: JSON.stringify({ error: { message: 'aspect_ratio cannot be set when size is WIDTHxHEIGHT' } }),
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200, contentType: 'application/json', headers: CORS,
+      body: JSON.stringify({
+        data: [{ url: 'https://mock.example/h3.png', size: '1024x1024' }],
+        usage: {
+          input_tokens: 100,
+          output_tokens: 4096,
+          input_tokens_details: { text_tokens: 100, image_tokens: 0 },
+          output_tokens_details: { image_tokens: 4096 },
+        },
+      }),
+    })
+  })
+  await page.route('**/h3.png', route => route.fulfill({
+    status: 200, contentType: 'image/png', headers: CORS, body: Buffer.from(pngB64, 'base64'),
+  }))
+  await addChannel(page, 'MiniMax 渠道', 'https://api.oinone.top')
+  await openMinimax(page)
+  await expect(page.getByText('拒绝 · 尺寸与比例同时写')).toBeVisible()
+  await expect(page.getByText('跑完按 usage 计').first()).toBeVisible()
+
+  const row = page.locator('[data-case-name="1K · 1:1"]')
+  await row.getByText('1K · 1:1', { exact: true }).click()
+  await expect(row.getByText('POST /minimax/v1/images/generations', { exact: true })).toBeVisible()
+  await row.getByRole('button', { name: '▶ 运行此用例' }).click()
+  await expect(row.getByText('✓ 通过 6/6')).toBeVisible()
+  expect(seen[0].url).toBe('https://api.oinone.top/minimax/v1/images/generations')
+  expect(seen[0].headers.authorization).toBe('Bearer sk-test-1234567890')
+  expect(seen[0].body).toMatchObject({ model: 'MiniMax-H3-Image', aspect_ratio: '1:1', area: '1K', n: 1 })
+  expect(seen[0].body.size).toBeUndefined()
+  expect(seen[0].body.stream).toBeUndefined()
+  await expect(row.getByText(/\$0\.016/)).toBeVisible()
+
+  const reject = page.locator('[data-case-name="拒绝 · 尺寸与比例同时写"]')
+  await reject.getByText('拒绝 · 尺寸与比例同时写', { exact: true }).click()
+  await reject.getByRole('button', { name: '▶ 运行此用例' }).click()
+  await expect(reject.getByText('HTTP 400 已拒绝')).toBeVisible()
+  expect(seen[1].url).toBe('https://api.oinone.top/minimax/v1/images/generations')
+  expect(seen[1].body).toMatchObject({ size: '2720x1536', aspect_ratio: '16:9' })
+})
+
+test('MiniMax-H3-Image：api.minimax.io 不加 /minimax', async ({ page }) => {
+  await page.goto('/')
+  await addChannel(page, '官方 MiniMax', 'https://api.minimax.io')
+  await openMinimax(page)
+  const row = page.locator('[data-case-name="参考图编辑 · 1K"]')
+  await row.getByText('参考图编辑 · 1K', { exact: true }).click()
+  await expect(row.getByText('POST /v1/images/edits', { exact: true })).toBeVisible()
+  await expect(row.getByText('/minimax/')).toHaveCount(0)
+})
