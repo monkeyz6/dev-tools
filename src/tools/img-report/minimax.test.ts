@@ -8,6 +8,9 @@ import {
   IMG_MINIMAX_MODEL,
   imgMinimaxAreaPixels,
   imgMinimaxChecks,
+  imgMinimaxApplyContextIrTargets,
+  imgMinimaxContextIrChecks,
+  imgMinimaxContextIrTargets,
   imgMinimaxErrorChecks,
   imgMinimaxHasSplit,
   imgMinimaxPath,
@@ -18,9 +21,11 @@ import {
   imgMinimaxRequest,
   imgMinimaxTargets,
   imgMinimaxUrl,
+  imgParseMinimaxContextIr,
   imgParseMinimaxEcho,
 } from './minimax.ts'
-import type { ImgMinimaxEcho } from './types.ts'
+import { imgClassify } from './summary.ts'
+import type { ImgMinimaxEcho, ImgRecord } from './types.ts'
 
 const RATES = { text: 2.3, imageIn: 1.5, imageOut: 3.8 }
 
@@ -108,6 +113,27 @@ describe('imgMinimaxRequest', () => {
     assert.equal(imgMinimaxTargets(req.body).expectedHttp, 400)
     assert.equal(imgMinimaxTargets({ size: '4096x1024' }).strictReject, true)
     assert.equal(imgMinimaxTargets({ size: '2720x1536' }).strictReject, undefined)
+  })
+
+  it('Context-IR 文生只有 model 和 prompt，编辑带一张图，空提示词是空串', () => {
+    const text = imgMinimaxRequest(IMG_MINIMAX_MODEL, '左栏提示词', { contextIr: 't2i' }, 0)
+    assert.equal(text.endpoint, '/v1/h3_image_context_ir')
+    assert.equal(text.contextIr, true)
+    assert.equal(text.timeoutMs, 600_000)
+    assert.deepEqual(text.body, { model: IMG_MINIMAX_MODEL, prompt: '左栏提示词' })
+
+    const edit = imgMinimaxRequest(IMG_MINIMAX_MODEL, '把这张图改成水彩画风格，保留主体', { contextIr: 'edit' }, 1)
+    assert.deepEqual(edit.body, {
+      model: IMG_MINIMAX_MODEL,
+      prompt: '把这张图改成水彩画风格，保留主体',
+      images: [{ image_url: '__REF_1_URL_OR_DATAURI__' }],
+    })
+    assert.equal('n' in edit.body, false)
+
+    const empty = imgMinimaxRequest(IMG_MINIMAX_MODEL, '左栏提示词', { contextIr: 'empty' }, 1)
+    assert.equal(empty.body.prompt, '')
+    assert.equal('images' in empty.body, false)
+    assert.equal(IMG_MINIMAX_CASES.filter(item => String(item.params.contextIr || '')).length, 3)
   })
 })
 
@@ -269,5 +295,73 @@ describe('imgMinimaxErrorChecks', () => {
       targets: { strictReject: true, expectedHttp: 400, rejectCheck: '参数' },
     })
     assert.equal(checks.every(item => item.pass), true)
+    const accepted = imgMinimaxRejectChecks({
+      status: 200,
+      ok: false,
+      raw: '{}',
+      targets: { strictReject: true, expectedHttp: 400, rejectCheck: '参数' },
+    })
+    assert.equal(accepted[0].pass, false)
+    assert.equal(accepted[0].actual, 'HTTP 200')
+    assert.equal(accepted.some(item => String(item.actual).includes('已出图')), false)
+    const rec = {
+      apiType: 'minimax',
+      expect: 'unsupported',
+      ok: false,
+      status: 200,
+      targets: { strictReject: true, expectedHttp: 400, contextIr: true },
+      checks: accepted,
+    } as Pick<ImgRecord, 'apiType' | 'expect' | 'ok' | 'status' | 'targets' | 'checks'>
+    assert.equal(imgClassify(rec as ImgRecord), 'fail')
+  })
+})
+
+describe('imgMinimaxContextIr', () => {
+  it('revised_prompt 非空才通过，空白当没有；比例和用量只记 info', () => {
+    const parsed = imgParseMinimaxContextIr({
+      revised_prompt: '  a longer prompt  ',
+      aspect_ratio: '3:2',
+      usage: { total_tokens: 3489, input_tokens: 3489 },
+      request_id: REQUEST_ID,
+    })
+    assert.equal(parsed.revisedPrompt, 'a longer prompt')
+    assert.equal(parsed.aspectRatio, '3:2')
+    assert.equal(parsed.usage?.inputTokens, 3489)
+    assert.equal(parsed.usage?.totalTokens, 3489)
+    const ok = imgMinimaxContextIrChecks({ status: 200, ok: true, echo: parsed })
+    assert.equal(ok.filter(item => !item.info).every(item => item.pass), true)
+    assert.equal(ok.filter(item => item.info).length, 3)
+
+    const blank = imgParseMinimaxContextIr({ revised_prompt: '   ' })
+    assert.equal(blank.revisedPrompt, null)
+    const fail = imgMinimaxContextIrChecks({ status: 200, ok: true, echo: blank })
+    assert.equal(fail.find(item => item.name === '请求成功')?.pass, false)
+    assert.equal(fail.find(item => item.name === '参数回显 · aspect_ratio')?.actual, '响应没有 aspect_ratio')
+    assert.equal(fail.find(item => item.name === '参数回显 · usage')?.info, true)
+  })
+
+  it('只有空提示词用例在 prompt 仍为空白时才预期 400', () => {
+    assert.equal(imgMinimaxContextIrTargets({ prompt: '' }, true).strictReject, true)
+    assert.equal(imgMinimaxContextIrTargets({ prompt: '  ' }, true).expectedHttp, 400)
+    assert.equal(imgMinimaxContextIrTargets({ prompt: '猫' }, true).strictReject, undefined)
+    assert.equal(imgMinimaxContextIrTargets({ prompt: 123 }, true).strictReject, undefined)
+    assert.equal(imgMinimaxContextIrTargets({ prompt: { text: '猫' } }, true).strictReject, undefined)
+    assert.equal(imgMinimaxContextIrTargets({}, true).strictReject, undefined)
+    assert.equal(imgMinimaxContextIrTargets({ prompt: '' }, false).strictReject, undefined)
+    assert.equal(imgMinimaxRequest(IMG_MINIMAX_MODEL, '', { contextIr: 't2i' }, 0).contextIrEmpty, false)
+    assert.equal(imgMinimaxRequest(IMG_MINIMAX_MODEL, '左栏', { contextIr: 'empty' }, 0).contextIrEmpty, true)
+  })
+
+  it('文生预览写上超限尺寸时，不继承出图接口的预期拒绝', () => {
+    const t = imgMinimaxTargets({ prompt: '猫', size: '4096x1024' })
+    imgMinimaxApplyContextIrTargets(t, { prompt: '猫', size: '4096x1024' }, false)
+    assert.equal(t.contextIr, true)
+    assert.equal(t.strictReject, undefined)
+    assert.equal(t.wReq, undefined)
+
+    const empty = imgMinimaxTargets({ prompt: '', size: '4096x1024' })
+    imgMinimaxApplyContextIrTargets(empty, { prompt: '' }, true)
+    assert.equal(empty.strictReject, true)
+    assert.equal(empty.expectedHttp, 400)
   })
 })

@@ -32,6 +32,10 @@ export function imgClassify(r: ImgRecord): 'pass' | 'fail' | 'error' {
   if (imgMinimaxRejectMatched(r.status, r.ok, r.targets) || imgExpectedRejected(r)) {
     return checksDontFail(r.checks) ? 'pass' : 'fail'
   }
+  // Context-IR 空提示词若 2xx 返回了文本、没有图，ok 仍是 false。这是渠道接受了官方会拒绝的请求，记未通过。
+  if (r.apiType === 'minimax' && r.targets?.contextIr && r.targets?.strictReject && r.status >= 200 && r.status < 300) {
+    return checksDontFail(r.checks) ? 'pass' : 'fail'
+  }
   return !r.ok ? 'error' : (imgVerdict(r.checks || []).level === 'ok' ? 'pass' : 'fail')
 }
 

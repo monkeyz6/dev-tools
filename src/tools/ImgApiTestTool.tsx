@@ -14,7 +14,7 @@ import { imgCarrierCheck, imgClassifyGeminiPart, imgClassifyOpenAiImage, sniffIm
 import { IMG_NANO_TIER_TOKENS, imgInteractionChecks, imgParseInteraction } from './img-report/interactions'
 import { imgGenerateContentExtraChecks, imgGenerateContentGrounded, imgGenerateContentImageTokens, imgIsThoughtPart } from './img-report/generate-content'
 import { imgCountGifFrames, imgGptImageChecks, imgGptImageFamily, imgGptQualityRejected, imgParseOpenAiEcho, imgPickPriceModel } from './img-report/gpt-image'
-import { IMG_MINIMAX_CASES, IMG_MINIMAX_MODEL, IMG_MINIMAX_PRICE_SEED, IMG_MINIMAX_RATE_TIERS, imgMinimaxChecks, imgMinimaxHasSplit, imgMinimaxPath, imgMinimaxQuote, imgMinimaxRates, imgMinimaxRejectChecks, imgMinimaxRequest, imgMinimaxTargets, imgMinimaxUrl, imgParseMinimaxEcho } from './img-report/minimax'
+import { IMG_MINIMAX_CASES, IMG_MINIMAX_MODEL, IMG_MINIMAX_PRICE_SEED, IMG_MINIMAX_RATE_TIERS, imgMinimaxChecks, imgMinimaxApplyContextIrTargets, imgMinimaxContextIrChecks, imgMinimaxHasSplit, imgMinimaxPath, imgMinimaxQuote, imgMinimaxRates, imgMinimaxRejectChecks, imgMinimaxRequest, imgMinimaxTargets, imgMinimaxUrl, imgParseMinimaxContextIr, imgParseMinimaxEcho } from './img-report/minimax'
 import type { ImgGptImageFamily } from './img-report/gpt-image'
 import { imgGroupBatches, imgTrimByBatch } from './img-report/batches'
 import type { ImgBatch } from './img-report/batches'
@@ -406,6 +406,12 @@ interface ImgPlan {
   minimaxGateway?: boolean
   /** 不随请求发送。缺少鉴权用例不带 Authorization。 */
   omitAuth?: boolean
+  /** 不随请求发送。H3-Image-Context-IR 不出图，成功看 revised_prompt。 */
+  contextIr?: boolean
+  /** 不随请求发送。只有空提示词用例为真。文生/编辑预览被改成空 prompt 时仍按正向判。 */
+  contextIrEmpty?: boolean
+  /** 不随请求发送。缺省 120 秒；Context-IR 为 600 秒。 */
+  timeoutMs?: number
 }
 
 function imgUid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7) }
@@ -783,6 +789,7 @@ function imgBuildPlan(type: ImgApiType, model: string, prompt: string, params: I
         ? { 'Content-Type': 'application/json' }
         : { Authorization: '{{APIKEY}}', 'Content-Type': 'application/json' },
       body: req.body, minimaxGateway: true, omitAuth,
+      ...(req.contextIr ? { contextIr: true, contextIrEmpty: req.contextIrEmpty, timeoutMs: req.timeoutMs } : {}),
     }
   }
   const body: any = {
@@ -901,6 +908,7 @@ function imgDeriveTargets(type: ImgApiType, plan: ImgPlan): Record<string, any> 
   const body = plan.kind === 'json' ? plan.body : (plan.multipart?.fields) || {}
   if (type === 'minimax') {
     Object.assign(t, imgMinimaxTargets(body))
+    if (plan.contextIr) imgMinimaxApplyContextIrTargets(t, body, !!plan.contextIrEmpty)
     if (plan.omitAuth) {
       t.strictReject = true
       t.expectedHttp = 401
@@ -1019,7 +1027,7 @@ async function imgExecutePlan(plan: ImgPlan, channel: { baseUrl: string; apiKey:
     delete headers['content-type']
     opts = { method: plan.method, headers, body: fd }
   }
-  const resp = await imgFetchWithTimeout(url, 120_000, opts)
+  const resp = await imgFetchWithTimeout(url, plan.timeoutMs ?? 120_000, opts)
   const rh: Record<string, string> = {}
   resp.headers.forEach((v, k) => { rh[k.toLowerCase()] = v })
   const text = await resp.text()
@@ -1228,6 +1236,9 @@ function imgBuildChecks(rec: ImgRecord): ImgCheck[] {
   const t = rec.targets || {}
   if (rec.apiType === 'minimax' && t.strictReject) {
     return imgMinimaxRejectChecks({ status: rec.status, ok: !!rec.ok, raw: rec.rawSnippet || '', targets: t })
+  }
+  if (rec.apiType === 'minimax' && t.contextIr) {
+    return imgMinimaxContextIrChecks({ status: rec.status, ok: !!rec.ok, echo: rec.minimaxEcho })
   }
   if (imgExpectedRejected(rec)) {
     // 官方没承诺的参数被上游 4xx 明确拒绝：算预期结果
@@ -2161,6 +2172,18 @@ function ImgApiTestTool() {
       rec.reqId = imgRequestId(exec.headers, exec.text, exec.resp.ok)
       const fmtHint = plan.kind === 'json' ? plan.body?.output_format : plan.multipart?.fields?.output_format
       const parsed = imgParseResponse(apiType, exec.text, exec.headers, exec.httpStatus, exec.resp.ok, fmtHint)
+      if (plan.contextIr && exec.resp.ok) {
+        let json: unknown = null
+        try { json = JSON.parse(exec.text) } catch { /* 不是 JSON 时增强提示词记为空 */ }
+        parsed.minimaxEcho = imgParseMinimaxContextIr(json)
+        if (targets.strictReject) {
+          parsed.ok = parsed.images.length > 0
+          if (!parsed.ok) parsed.error = null
+        } else {
+          parsed.ok = true
+          parsed.error = null
+        }
+      }
       if (parsed.interaction && prevId) parsed.interaction.prevId = prevId
       if (parsed.interaction) rec.interaction = parsed.interaction
       if (parsed.generateContent) rec.generateContent = parsed.generateContent
@@ -2215,7 +2238,7 @@ function ImgApiTestTool() {
         rec.returnedN = 0
       }
       rec.durationMs = Math.round(performance.now() - t0)
-      if (apiType === 'minimax' && parsed.ok && parsed.minimaxEcho) {
+      if (apiType === 'minimax' && parsed.ok && parsed.minimaxEcho && !targets.contextIr) {
         const rates = imgMinimaxRates(prices)
         const quote = imgMinimaxQuote(parsed.minimaxEcho, rates, m)
         if (quote) {
@@ -2485,6 +2508,12 @@ function ImgApiTestTool() {
       {r.error && (
         <div className="rounded-xl px-3 py-2.5 text-xs" style={{ background: 'var(--errBg)', border: '1px solid color-mix(in srgb, var(--err) 35%, transparent)', color: 'var(--err)' }}>
           <b>错误：</b>{imgEsc(r.error)}
+        </div>
+      )}
+      {r.targets?.contextIr && r.minimaxEcho?.revisedPrompt && (
+        <div>
+          <p className="text-xs font-semibold mb-1.5" style={{ color: 'var(--t3)', letterSpacing: '0.05em' }}>增强提示词</p>
+          <pre data-export-scroll className="p-3 text-xs font-mono whitespace-pre-wrap break-all rounded-xl max-h-[24rem] overflow-auto" style={{ border: '1px solid var(--border)', color: 'var(--text)' }}>{r.minimaxEcho.revisedPrompt}</pre>
         </div>
       )}
       {r.images.length > 0 && (

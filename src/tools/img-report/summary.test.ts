@@ -28,5 +28,13 @@ describe('imgExpectedRejected', () => {
     assert.equal(imgClassify(rec as ImgRecord), 'fail')
     assert.equal(imgClassify({ ...rec, checks: rec.checks.map(item => ({ ...item, pass: true })) } as ImgRecord), 'pass')
     assert.equal(imgClassify({ ...rec, status: 402, checks: [] } as ImgRecord), 'error')
+    assert.equal(imgClassify({
+      ...rec,
+      status: 200,
+      targets: { ...rec.targets, contextIr: true },
+      checks: [{ name: '参数', target: 'HTTP 400 拒绝', actual: 'HTTP 200', pass: false }],
+    } as ImgRecord), 'fail')
+    assert.equal(imgClassify({ ...rec, status: 200, checks: [] } as ImgRecord), 'error')
+    assert.equal(imgClassify({ ...rec, status: 500, checks: [] } as ImgRecord), 'error')
   })
 })

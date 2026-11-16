@@ -98,6 +98,8 @@ export interface ImgMinimaxUsage {
   textTokens: number | null
   imageInTokens: number | null
   imageOutTokens: number | null
+  /** Context-IR 的 usage.total_tokens。出图响应不写这个字段。 */
+  totalTokens?: number | null
 }
 
 export interface ImgMinimaxEcho {
@@ -105,6 +107,12 @@ export interface ImgMinimaxEcho {
   sizes: (string | null)[]
   outputFormat: string | null
   usage: ImgMinimaxUsage | null
+  /** H3-Image-Context-IR 的增强提示词。出图响应不写。空白已去掉。 */
+  revisedPrompt?: string | null
+  /** 增强自己选的比例。只在响应带了这个字段时有值。 */
+  aspectRatio?: string | null
+  /** 根上的 request_id。出图响应不写到这里。 */
+  requestId?: string | null
 }
 
 /** OpenAI images 响应顶层的参数回显与用量。字段缺失为 null。 */

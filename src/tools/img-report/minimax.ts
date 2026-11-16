@@ -1,6 +1,7 @@
 // MiniMax-H3-Image 的请求、尺寸、回显和按 token 估价。纯函数，不依赖 React。
 // 官方文档 platform.minimax.io/docs/guides/image-generation（2026-11-10）。
-// 只覆盖标准版。极速版、image-01、流式和 Context-IR 不在这里。
+// 只覆盖标准版。极速版、image-01 和流式不在这里。
+// H3-Image-Context-IR 只加文生、编辑和空提示词三条，用来看渠道是否支持这个接口。
 
 import type { ImgCheck, ImgMinimaxEcho } from './types'
 import { imgClassifyOpenAiImage } from './carrier'
@@ -9,6 +10,9 @@ export const IMG_MINIMAX_MODEL = 'MiniMax-H3-Image'
 export const IMG_MINIMAX_PRICE_SEED = 'minimax-h3-image-v1'
 export const IMG_MINIMAX_GENERATIONS = '/v1/images/generations'
 export const IMG_MINIMAX_EDITS = '/v1/images/edits'
+export const IMG_MINIMAX_CONTEXT_IR = '/v1/h3_image_context_ir'
+/** 官方写服务端最多等 600 秒。只给 Context-IR 这三条用，出图仍是 120 秒。 */
+export const IMG_MINIMAX_CONTEXT_IR_TIMEOUT_MS = 600_000
 
 /** 价格表三档，单位是美元/百万 token。标准版官方标价。 */
 export const IMG_MINIMAX_RATE_TIERS = [
@@ -90,6 +94,25 @@ export const IMG_MINIMAX_CASES: ImgMinimaxCaseDef[] = [
     params: { aspect_ratio: '1:1', area: '1K', n: 1, noAuth: true },
     expect: 'unsupported',
   },
+  {
+    name: 'Context-IR · 文生',
+    desc: 'POST /v1/h3_image_context_ir。只发 model 和左栏提示词，不写 n、size、aspect_ratio、area。不出图。HTTP 2xx 且 revised_prompt 非空算支持。超时 600 秒。',
+    params: { contextIr: 't2i' },
+  },
+  {
+    name: 'Context-IR · 编辑',
+    desc: '同一路径，带一张画布合成参考图，按编辑增强。同样只看 revised_prompt，不核对尺寸。超时 600 秒。',
+    params: { contextIr: 'edit' },
+    needRef: true,
+    synthRefs: { count: 1, mime: 'image/png' },
+    prompt: '把这张图改成水彩画风格，保留主体',
+  },
+  {
+    name: '拒绝 · Context-IR 空提示词',
+    desc: '同一路径，prompt 为空字符串，不带图，不用左栏提示词。预期 HTTP 400，error.type=bad_request_error。错误体须与官方 OaiError 一致。',
+    params: { contextIr: 'empty' },
+    expect: 'unsupported',
+  },
 ]
 
 /** 官方 OaiErrorDetail.type。状态码能对上时必须全等，不接受网关自造的 type。 */
@@ -164,7 +187,33 @@ export function imgMinimaxAreaPixels(area: string, aspect: string): { w: number;
   return hit ? { w: hit[0], h: hit[1] } : null
 }
 
-export function imgMinimaxRequest(model: string, prompt: string, params: Record<string, unknown>, refCount: number): { endpoint: string; body: Record<string, unknown> } {
+export function imgMinimaxRequest(model: string, prompt: string, params: Record<string, unknown>, refCount: number): {
+  endpoint: string
+  body: Record<string, unknown>
+  /** 不随请求发送。H3-Image-Context-IR 不出图，超时单独放宽。 */
+  contextIr?: boolean
+  /** 不随请求发送。只有「空提示词」这条才把空 prompt 当成预期 400。 */
+  contextIrEmpty?: boolean
+  timeoutMs?: number
+} {
+  const mode = text(params.contextIr)
+  if (mode === 't2i' || mode === 'edit' || mode === 'empty') {
+    const body: Record<string, unknown> = {
+      model,
+      prompt: mode === 'empty' ? '' : prompt,
+    }
+    if (mode === 'edit') {
+      const count = refCount > 0 ? refCount : 1
+      body.images = Array.from({ length: count }, (_, i) => ({ image_url: `__REF_${i + 1}_URL_OR_DATAURI__` }))
+    }
+    return {
+      endpoint: IMG_MINIMAX_CONTEXT_IR,
+      body,
+      contextIr: true,
+      contextIrEmpty: mode === 'empty',
+      timeoutMs: IMG_MINIMAX_CONTEXT_IR_TIMEOUT_MS,
+    }
+  }
   const n = Number(params.n)
   const body: Record<string, unknown> = {
     model,
@@ -254,6 +303,103 @@ export function imgParseMinimaxEcho(json: unknown): ImgMinimaxEcho {
       imageOutTokens: num(outputDetails?.image_tokens),
     } : null,
   }
+}
+
+/** Context-IR 成功体。revised_prompt 去掉首尾空白，空串当成没有。 */
+export function imgParseMinimaxContextIr(json: unknown): ImgMinimaxEcho {
+  const root = asRecord(json) || {}
+  const usage = asRecord(root.usage)
+  const revised = typeof root.revised_prompt === 'string' ? root.revised_prompt.trim() : ''
+  const aspect = typeof root.aspect_ratio === 'string' ? root.aspect_ratio.trim() : ''
+  const requestId = typeof root.request_id === 'string' ? root.request_id.trim() : ''
+  return {
+    sizes: [],
+    outputFormat: null,
+    revisedPrompt: revised || null,
+    aspectRatio: aspect || null,
+    requestId: requestId || null,
+    usage: usage ? {
+      inputTokens: num(usage.input_tokens),
+      outputTokens: num(usage.output_tokens),
+      textTokens: null,
+      imageInTokens: null,
+      imageOutTokens: null,
+      totalTokens: num(usage.total_tokens),
+    } : null,
+  }
+}
+
+/**
+ * 文生和编辑即使发出空 prompt，也不当成预期拒绝。
+ * 只有空提示词那条，并且请求体里的 prompt 仍是空白，才记 HTTP 400。
+ */
+export function imgMinimaxContextIrTargets(body: Record<string, unknown> | null | undefined, emptyCase: boolean): Record<string, unknown> {
+  const t: Record<string, unknown> = { contextIr: true }
+  const prompt = (body || {}).prompt
+  if (emptyCase && typeof prompt === 'string' && prompt.trim() === '') {
+    t.strictReject = true
+    t.expectedHttp = 400
+    t.rejectCheck = '参数'
+  }
+  return t
+}
+
+/** 文生/编辑不继承出图接口的尺寸拒绝。空提示词用例自己的 400 保留。 */
+export function imgMinimaxApplyContextIrTargets(t: Record<string, unknown>, body: Record<string, unknown> | null | undefined, emptyCase: boolean): void {
+  const ir = imgMinimaxContextIrTargets(body, emptyCase)
+  if (!ir.strictReject) {
+    delete t.strictReject
+    delete t.expectedHttp
+    delete t.rejectCheck
+  }
+  Object.assign(t, ir)
+  delete t.formatInfo
+  delete t.wReq
+  delete t.hReq
+}
+
+/** 只把「请求成功」计入通过率。比例、用量、request_id 缺失只记 info。 */
+export function imgMinimaxContextIrChecks(input: {
+  status: number
+  ok: boolean
+  echo: ImgMinimaxEcho | null | undefined
+}): ImgCheck[] {
+  const prompt = input.echo?.revisedPrompt || ''
+  const httpOk = input.ok && input.status >= 200 && input.status < 300
+  const checks: ImgCheck[] = [{
+    name: '请求成功',
+    target: 'HTTP 2xx 且 revised_prompt 非空',
+    actual: httpOk
+      ? (prompt ? `HTTP ${input.status}，revised_prompt ${prompt.length} 字符` : `HTTP ${input.status}，revised_prompt 为空`)
+      : `HTTP ${input.status}`,
+    pass: httpOk && prompt.length > 0,
+  }]
+  const aspect = input.echo?.aspectRatio || ''
+  checks.push({
+    name: '参数回显 · aspect_ratio',
+    target: '响应里的比例',
+    actual: aspect || '响应没有 aspect_ratio',
+    pass: true,
+    info: true,
+  })
+  const usage = input.echo?.usage
+  const hasUsage = !!usage && (usage.inputTokens != null || usage.totalTokens != null)
+  checks.push({
+    name: '参数回显 · usage',
+    target: 'usage.input_tokens',
+    actual: hasUsage ? `in ${usage?.inputTokens ?? '—'} / total ${usage?.totalTokens ?? '—'}` : '响应没有 usage',
+    pass: true,
+    info: true,
+  })
+  const requestId = input.echo?.requestId || ''
+  checks.push({
+    name: '参数回显 · request_id',
+    target: '根上 request_id',
+    actual: requestId || '响应没有 request_id',
+    pass: true,
+    info: true,
+  })
+  return checks
 }
 
 function normSize(value: string): string {
