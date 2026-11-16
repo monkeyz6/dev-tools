@@ -46,7 +46,7 @@ const IMG_MINIMAX_PIXELS: Record<string, Record<string, [number, number]>> = {
 export interface ImgMinimaxCaseDef {
   name: string
   desc: string
-  params: Record<string, string | number>
+  params: Record<string, string | number | boolean>
   needRef?: boolean
   prompt?: string
   synthRefs?: { count: number; mime: 'image/png' | 'image/jpeg' | 'image/webp'; size?: number }
@@ -74,11 +74,33 @@ export const IMG_MINIMAX_CASES: ImgMinimaxCaseDef[] = [
   },
   {
     name: '拒绝 · 尺寸与比例同时写',
-    desc: 'size=2720x1536 同时写 aspect_ratio=16:9。官方返回 400。4xx 算通过，2xx 出图算未通过。',
+    desc: 'size=2720x1536 同时写 aspect_ratio=16:9。预期 HTTP 400，error.type=bad_request_error。错误体须与官方 OaiError 一致。',
     params: { size: '2720x1536', aspect_ratio: '16:9', n: 1 },
     expect: 'unsupported',
   },
+  {
+    name: '拒绝 · 比例超限',
+    desc: 'size=4096x1024，宽高比 4:1，超出官方闭区间 1:3 到 3:1。预期 HTTP 400，error.type=bad_request_error。',
+    params: { size: '4096x1024', n: 1 },
+    expect: 'unsupported',
+  },
+  {
+    name: '拒绝 · 缺少鉴权',
+    desc: '不带 Authorization。预期 HTTP 401，error.type=authorized_error。余额不足 402 依赖账户，不能靠请求稳定打出。',
+    params: { aspect_ratio: '1:1', area: '1K', n: 1, noAuth: true },
+    expect: 'unsupported',
+  },
 ]
+
+/** 官方 OaiErrorDetail.type。状态码能对上时必须全等，不接受网关自造的 type。 */
+export const IMG_MINIMAX_ERROR_TYPE_BY_STATUS: Record<number, string> = {
+  400: 'bad_request_error',
+  401: 'authorized_error',
+  402: 'insufficient_balance_error',
+  422: 'unprocessable_entity_error',
+  429: 'rate_limit_error',
+  500: 'server_error',
+}
 
 /** 整段 baseUrl 里出现 oinone 或 ainowork（忽略大小写）才走网关的 /minimax 前缀。与视频测试同一条规则。 */
 export function imgNeedsMinimaxPrefix(baseUrl: string): boolean {
@@ -122,6 +144,15 @@ function pixelSize(size: string): { w: number; h: number } | null {
   const m = /^(\d+)x(\d+)$/i.exec(size)
   if (!m) return null
   return { w: Number(m[1]), h: Number(m[2]) }
+}
+
+/** 官方闭区间：宽高比 1:3 到 3:1，面积 655360 到 20000000。用整数比较，避免浮点。 */
+export function imgMinimaxSizeRejected(w: number, h: number): boolean {
+  if (!(w > 0 && h > 0)) return false
+  const ratioOk = h <= 3 * w && w <= 3 * h
+  const area = w * h
+  const areaOk = area >= 655360 && area <= 20000000
+  return !ratioOk || !areaOk
 }
 
 /** 比例档的官方像素。aspect 为 auto 或空时返回 null（由提示词增强决定）。area 空则按官方默认 4K。 */
@@ -171,9 +202,10 @@ export function imgMinimaxTargets(body: Record<string, unknown> | null | undefin
   const pixels = pixelSize(size)
   const aspectSet = fieldSet(src, 'aspect_ratio')
   const areaSet = fieldSet(src, 'area')
-  if (pixels && (aspectSet || areaSet)) {
+  if (pixels && (aspectSet || areaSet || imgMinimaxSizeRejected(pixels.w, pixels.h))) {
     t.strictReject = true
-    t.rejectCheck = '精确尺寸'
+    t.expectedHttp = 400
+    t.rejectCheck = '参数'
     return t
   }
   if (pixels) {
@@ -298,6 +330,87 @@ export function imgMinimaxRates(prices: { model: string; tier: string; usd: numb
   const rates = { text: +text.usd, imageIn: +imageIn.usd, imageOut: +imageOut.usd }
   if (![rates.text, rates.imageIn, rates.imageOut].every(n => Number.isFinite(n))) return null
   return rates
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+}
+
+/**
+ * 官方同步错误体 OaiError。
+ * 顶层 type 必须是 error；error.http_code 必须是字符串且等于 HTTP 状态码；
+ * 状态码落在官方表里时 error.type 必须全等。
+ */
+export function imgMinimaxErrorChecks(raw: string, status: number): ImgCheck[] {
+  let json: unknown = null
+  try { json = JSON.parse(raw) } catch { /* 不是 JSON */ }
+  const root = asRecord(json)
+  const err = asRecord(root?.error)
+  const topType = root && typeof root.type === 'string' ? root.type : ''
+  const structureOk = topType === 'error' && !!err
+  const checks: ImgCheck[] = [{
+    name: '错误结构',
+    target: 'type=error 且 error 为对象',
+    actual: !root ? '不是 JSON' : topType !== 'error' ? `type=${topType || '缺失'}` : err ? 'object' : 'error 不是对象',
+    pass: structureOk,
+  }]
+  const expectedType = IMG_MINIMAX_ERROR_TYPE_BY_STATUS[status] || ''
+  const gotType = err && typeof err.type === 'string' ? err.type : ''
+  checks.push({
+    name: '错误.type',
+    target: expectedType || '非空 string',
+    actual: gotType || (err && 'type' in err ? String(err.type) : '无'),
+    pass: expectedType ? gotType === expectedType : gotType.length > 0,
+  })
+  const message = err && typeof err.message === 'string' ? err.message : ''
+  checks.push({
+    name: '错误.message',
+    target: '非空 string',
+    actual: message || '无',
+    pass: message.length > 0,
+  })
+  const httpCode = err ? err.http_code : undefined
+  const httpOk = typeof httpCode === 'string' && httpCode === String(status)
+  checks.push({
+    name: '错误.http_code',
+    target: `字符串 ${status}`,
+    actual: httpCode == null ? '无' : `${typeof httpCode} ${String(httpCode)}`,
+    pass: httpOk,
+  })
+  const requestId = root && typeof root.request_id === 'string' ? root.request_id.trim() : ''
+  checks.push({
+    name: '错误.request_id',
+    target: '非空 string',
+    actual: requestId || '无',
+    pass: requestId.length > 0,
+  })
+  return checks
+}
+
+/** 只认用例写下的那一个状态码。尺寸类是 400，缺鉴权是 401。出图都不算拒绝。 */
+export function imgMinimaxRejectMatched(status: number, ok: boolean, targets: Record<string, unknown> | null | undefined): boolean {
+  if (ok || !targets?.strictReject) return false
+  return typeof targets.expectedHttp === 'number' && status === targets.expectedHttp
+}
+
+export function imgMinimaxRejectChecks(input: {
+  status: number
+  ok: boolean
+  raw: string
+  targets: Record<string, unknown>
+}): ImgCheck[] {
+  const auth = input.targets.expectedHttp === 401
+  const matched = imgMinimaxRejectMatched(input.status, input.ok, input.targets)
+  const checks: ImgCheck[] = [{
+    name: text(input.targets.rejectCheck) || '参数',
+    target: auth ? 'HTTP 401 拒绝' : 'HTTP 400 拒绝',
+    actual: input.ok
+      ? `HTTP ${input.status} 已出图（渠道接受了官方会拒绝的请求）`
+      : matched ? `HTTP ${input.status} 已拒绝` : `HTTP ${input.status}`,
+    pass: matched,
+  }]
+  if (!input.ok && input.status >= 400) checks.push(...imgMinimaxErrorChecks(input.raw, input.status))
+  return checks
 }
 
 export function imgMinimaxIsListedModel(model: string): boolean {

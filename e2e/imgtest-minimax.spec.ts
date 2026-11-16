@@ -35,10 +35,22 @@ test('MiniMax-H3-Image：oinone 加 /minimax，1K 按 usage 通过，尺寸冲�
     const headers = await route.request().allHeaders()
     const body = route.request().postDataJSON()
     seen.push({ url: route.request().url(), headers, body })
-    if (body?.size && body?.aspect_ratio) {
+    const official = (status: number, type: string, message: string) => JSON.stringify({
+      type: 'error',
+      error: { type, message, http_code: String(status) },
+      request_id: '021792308678142a2c883cf675b9804d',
+    })
+    if (!headers.authorization) {
+      await route.fulfill({
+        status: 401, contentType: 'application/json', headers: CORS,
+        body: official(401, 'authorized_error', "login fail: Please carry the API secret key in the 'Authorization' field of the request header (1004)"),
+      })
+      return
+    }
+    if (body?.size === '4096x1024' || (body?.size && body?.aspect_ratio)) {
       await route.fulfill({
         status: 400, contentType: 'application/json', headers: CORS,
-        body: JSON.stringify({ error: { message: 'aspect_ratio cannot be set when size is WIDTHxHEIGHT' } }),
+        body: official(400, 'bad_request_error', 'invalid params, size 4096x1024: aspect ratio must be within 1:3 and 3:1 (2013)'),
       })
       return
     }
@@ -79,8 +91,24 @@ test('MiniMax-H3-Image：oinone 加 /minimax，1K 按 usage 通过，尺寸冲�
   await reject.getByText('拒绝 · 尺寸与比例同时写', { exact: true }).click()
   await reject.getByRole('button', { name: '▶ 运行此用例' }).click()
   await expect(reject.getByText('HTTP 400 已拒绝')).toBeVisible()
+  await expect(reject.getByRole('cell', { name: 'bad_request_error' }).first()).toBeVisible()
+  await expect(reject.getByText('✓ 通过 6/6')).toBeVisible()
   expect(seen[1].url).toBe('https://api.oinone.top/minimax/v1/images/generations')
   expect(seen[1].body).toMatchObject({ size: '2720x1536', aspect_ratio: '16:9' })
+
+  const ratio = page.locator('[data-case-name="拒绝 · 比例超限"]')
+  await ratio.getByText('拒绝 · 比例超限', { exact: true }).click()
+  await ratio.getByRole('button', { name: '▶ 运行此用例' }).click()
+  await expect(ratio.getByText('✓ 通过 6/6')).toBeVisible()
+  expect(seen[2].body).toMatchObject({ size: '4096x1024' })
+  expect(seen[2].body.aspect_ratio).toBeUndefined()
+
+  const auth = page.locator('[data-case-name="拒绝 · 缺少鉴权"]')
+  await auth.getByText('拒绝 · 缺少鉴权', { exact: true }).click()
+  await auth.getByRole('button', { name: '▶ 运行此用例' }).click()
+  await expect(auth.getByRole('cell', { name: 'authorized_error' }).first()).toBeVisible()
+  await expect(auth.getByText('✓ 通过 6/6')).toBeVisible()
+  expect(seen[3].headers.authorization).toBeFalsy()
 })
 
 test('MiniMax-H3-Image：api.minimax.io 不加 /minimax', async ({ page }) => {

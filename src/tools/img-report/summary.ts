@@ -4,6 +4,7 @@
 
 import type { ImgApiType, ImgCheck, ImgRecord } from './types'
 import { IMG_API_LABEL } from './types'
+import { imgMinimaxRejectMatched } from './minimax'
 
 export type ImgSupportLevel = 'ok' | 'partial' | 'fail'
 
@@ -20,13 +21,22 @@ export function imgExpectedRejected(r: Pick<ImgRecord, 'expect' | 'ok' | 'status
   return r.expect === 'unsupported' && !r.ok && r.status >= 400 && r.status < 500 && ![401, 403, 408, 429].includes(r.status)
 }
 
+function checksDontFail(checks: ImgCheck[] | undefined): boolean {
+  return (checks || []).filter(item => !item.info).every(item => item.pass)
+}
+
 export function imgClassify(r: ImgRecord): 'pass' | 'fail' | 'error' {
-  if (imgExpectedRejected(r)) return 'pass'
+  // 余额不足不是参数被拒，也不进「未通过」；和 401 一样记请求异常。
+  if (r.apiType === 'minimax' && !r.ok && r.status === 402 && r.targets?.expectedHttp !== 402) return 'error'
+  // 拒绝已经发生，但错误体和官方不一致时记未通过，不再直接算通过。
+  if (imgMinimaxRejectMatched(r.status, r.ok, r.targets) || imgExpectedRejected(r)) {
+    return checksDontFail(r.checks) ? 'pass' : 'fail'
+  }
   return !r.ok ? 'error' : (imgVerdict(r.checks || []).level === 'ok' ? 'pass' : 'fail')
 }
 
 /** 校验项 → 能力。多图记录里校验项名带「图N 」前缀，先剥掉再归类 */
-const IMG_CAPABILITY_ORDER = ['request', 'size', 'tier', 'ratio', 'n', 'quality', 'complexity', 'outputFormat', 'gifFrames', 'background', 'responseFormat', 'echo', 'usage', 'structure', 'tokens', 'fingerprint', 'search', 'multiTurn'] as const
+const IMG_CAPABILITY_ORDER = ['request', 'size', 'tier', 'ratio', 'n', 'quality', 'complexity', 'outputFormat', 'gifFrames', 'background', 'responseFormat', 'echo', 'usage', 'structure', 'tokens', 'fingerprint', 'search', 'multiTurn', 'errorBody'] as const
 const IMG_CAPABILITY_LABEL: Record<string, string> = {
   request: '接口连通',
   size: '精确像素尺寸',
@@ -46,12 +56,15 @@ const IMG_CAPABILITY_LABEL: Record<string, string> = {
   fingerprint: '模型指纹（2.1 / 3.1 Flash Image）',
   search: '联网搜索 google_search',
   multiTurn: '多轮编辑 previous_interaction_id',
+  errorBody: '错误体',
 }
 
 function imgCapabilityKey(rawName: string): string | null {
   const name = rawName.replace(/^图\d+\s*/, '')
   if (name.startsWith('请求成功')) return 'request'
   if (name === '精确尺寸') return 'size'
+  if (name === '鉴权') return 'request'
+  if (name === '参数') return 'errorBody'
   if (name === '分辨率档位') return 'tier'
   if (name === '宽高比') return 'ratio'
   if (name === '返回张数 (n)') return 'n'
@@ -68,6 +81,7 @@ function imgCapabilityKey(rawName: string): string | null {
   if (name === '模型指纹') return 'fingerprint'
   if (name === '联网搜索') return 'search'
   if (name === '多轮编辑') return 'multiTurn'
+  if (name === '错误结构' || name === '错误.type' || name === '错误.message' || name === '错误.http_code' || name === '错误.request_id') return 'errorBody'
   return null
 }
 
@@ -133,8 +147,11 @@ function imgTruncate(s: string, max = 140): string {
   return s.length > max ? s.slice(0, max) + '…' : s
 }
 
-/** 请求本身没成功时，网关返回的错误文本比「请求成功：请求 HTTP 2xx → 实际 HTTP 400」有用得多 */
+/** 请求本身没成功时，网关返回的错误文本比「请求成功：请求 HTTP 2xx → 实际 HTTP 400」有用得多。
+ * 预期拒绝已经成立时，问题列改看没过的校验项，避免用 error.message 盖住错误体不符。 */
 function imgIssueText(r: ImgRecord, firstFail: ImgCheck | null): string | null {
+  const rejectionExpected = imgMinimaxRejectMatched(r.status, r.ok, r.targets) || imgExpectedRejected(r)
+  if (rejectionExpected && firstFail) return imgTruncate(imgCheckSummaryText(firstFail))
   if (!r.ok) return imgTruncate(r.error || (firstFail ? imgCheckSummaryText(firstFail) : `HTTP ${r.status || 0}`))
   return firstFail ? imgTruncate(imgCheckSummaryText(firstFail)) : null
 }

@@ -3,14 +3,18 @@ import assert from 'node:assert/strict'
 import {
   IMG_MINIMAX_CASES,
   IMG_MINIMAX_EDITS,
+  IMG_MINIMAX_ERROR_TYPE_BY_STATUS,
   IMG_MINIMAX_GENERATIONS,
   IMG_MINIMAX_MODEL,
   imgMinimaxAreaPixels,
   imgMinimaxChecks,
+  imgMinimaxErrorChecks,
   imgMinimaxHasSplit,
   imgMinimaxPath,
   imgMinimaxQuote,
   imgMinimaxRates,
+  imgMinimaxRejectChecks,
+  imgMinimaxRejectMatched,
   imgMinimaxRequest,
   imgMinimaxTargets,
   imgMinimaxUrl,
@@ -101,7 +105,9 @@ describe('imgMinimaxRequest', () => {
     assert.equal(req.body.size, '2720x1536')
     assert.equal(req.body.aspect_ratio, '16:9')
     assert.equal(imgMinimaxTargets(req.body).strictReject, true)
-    assert.equal(imgMinimaxTargets(req.body).rejectCheck, '精确尺寸')
+    assert.equal(imgMinimaxTargets(req.body).expectedHttp, 400)
+    assert.equal(imgMinimaxTargets({ size: '4096x1024' }).strictReject, true)
+    assert.equal(imgMinimaxTargets({ size: '2720x1536' }).strictReject, undefined)
   })
 })
 
@@ -205,5 +211,63 @@ describe('imgMinimaxQuote', () => {
       { model: IMG_MINIMAX_MODEL, tier: 'image_in', usd: 1.5 },
       { model: IMG_MINIMAX_MODEL, tier: 'image_out', usd: 3.8 },
     ]), RATES)
+  })
+})
+
+const REQUEST_ID = '021792308678142a2c883cf675b9804d'
+
+function officialError(status: number, type: string, message: string) {
+  return JSON.stringify({
+    type: 'error',
+    error: { type, message, http_code: String(status) },
+    request_id: REQUEST_ID,
+  })
+}
+
+describe('imgMinimaxErrorChecks', () => {
+  it('官方三种错误体字段和 type 都对上才通过', () => {
+    const samples = [
+      [400, 'bad_request_error', 'invalid params, size 4096x1024: aspect ratio must be within 1:3 and 3:1 (2013)'],
+      [401, 'authorized_error', "login fail: Please carry the API secret key in the 'Authorization' field of the request header (1004)"],
+      [402, 'insufficient_balance_error', 'insufficient balance (1008)'],
+    ] as const
+    for (const [status, type, message] of samples) {
+      assert.equal(IMG_MINIMAX_ERROR_TYPE_BY_STATUS[status], type)
+      const checks = imgMinimaxErrorChecks(officialError(status, type, message), status)
+      assert.equal(checks.every(item => item.pass), true, type)
+    }
+  })
+
+  it('http_code 写成数字、type 不对、缺 request_id 都未通过', () => {
+    const numeric = imgMinimaxErrorChecks(JSON.stringify({
+      type: 'error',
+      error: { type: 'bad_request_error', message: 'invalid params (2013)', http_code: 400 },
+      request_id: REQUEST_ID,
+    }), 400)
+    assert.equal(numeric.find(item => item.name === '错误.http_code')?.pass, false)
+    const wrongType = imgMinimaxErrorChecks(officialError(400, 'invalid_request_error', 'nope (2013)'), 400)
+    assert.equal(wrongType.find(item => item.name === '错误.type')?.pass, false)
+    const missingId = imgMinimaxErrorChecks(JSON.stringify({
+      type: 'error',
+      error: { type: 'authorized_error', message: 'login fail (1004)', http_code: '401' },
+    }), 401)
+    assert.equal(missingId.find(item => item.name === '错误.request_id')?.pass, false)
+  })
+
+  it('参数拒绝认 400，缺鉴权只认 401，出图不算拒绝', () => {
+    assert.equal(imgMinimaxRejectMatched(400, false, { strictReject: true, expectedHttp: 400 }), true)
+    assert.equal(imgMinimaxRejectMatched(402, false, { strictReject: true, expectedHttp: 400 }), false)
+    assert.equal(imgMinimaxRejectMatched(422, false, { strictReject: true, expectedHttp: 400 }), false)
+    assert.equal(imgMinimaxRejectMatched(404, false, { strictReject: true, expectedHttp: 400 }), false)
+    assert.equal(imgMinimaxRejectMatched(401, false, { strictReject: true, expectedHttp: 400 }), false)
+    assert.equal(imgMinimaxRejectMatched(401, false, { strictReject: true, expectedHttp: 401 }), true)
+    assert.equal(imgMinimaxRejectMatched(200, true, { strictReject: true, expectedHttp: 400 }), false)
+    const checks = imgMinimaxRejectChecks({
+      status: 400,
+      ok: false,
+      raw: officialError(400, 'bad_request_error', 'invalid params (2013)'),
+      targets: { strictReject: true, expectedHttp: 400, rejectCheck: '参数' },
+    })
+    assert.equal(checks.every(item => item.pass), true)
   })
 })

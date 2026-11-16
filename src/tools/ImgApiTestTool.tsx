@@ -14,7 +14,7 @@ import { imgCarrierCheck, imgClassifyGeminiPart, imgClassifyOpenAiImage, sniffIm
 import { IMG_NANO_TIER_TOKENS, imgInteractionChecks, imgParseInteraction } from './img-report/interactions'
 import { imgGenerateContentExtraChecks, imgGenerateContentGrounded, imgGenerateContentImageTokens, imgIsThoughtPart } from './img-report/generate-content'
 import { imgCountGifFrames, imgGptImageChecks, imgGptImageFamily, imgGptQualityRejected, imgParseOpenAiEcho, imgPickPriceModel } from './img-report/gpt-image'
-import { IMG_MINIMAX_CASES, IMG_MINIMAX_MODEL, IMG_MINIMAX_PRICE_SEED, IMG_MINIMAX_RATE_TIERS, imgMinimaxChecks, imgMinimaxHasSplit, imgMinimaxPath, imgMinimaxQuote, imgMinimaxRates, imgMinimaxRequest, imgMinimaxTargets, imgMinimaxUrl, imgParseMinimaxEcho } from './img-report/minimax'
+import { IMG_MINIMAX_CASES, IMG_MINIMAX_MODEL, IMG_MINIMAX_PRICE_SEED, IMG_MINIMAX_RATE_TIERS, imgMinimaxChecks, imgMinimaxHasSplit, imgMinimaxPath, imgMinimaxQuote, imgMinimaxRates, imgMinimaxRejectChecks, imgMinimaxRequest, imgMinimaxTargets, imgMinimaxUrl, imgParseMinimaxEcho } from './img-report/minimax'
 import type { ImgGptImageFamily } from './img-report/gpt-image'
 import { imgGroupBatches, imgTrimByBatch } from './img-report/batches'
 import type { ImgBatch } from './img-report/batches'
@@ -404,6 +404,8 @@ interface ImgPlan {
   markupSide?: number
   /** 不随请求发送。发送和预览都按渠道根套一次 /minimax。 */
   minimaxGateway?: boolean
+  /** 不随请求发送。缺少鉴权用例不带 Authorization。 */
+  omitAuth?: boolean
 }
 
 function imgUid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7) }
@@ -774,10 +776,13 @@ function imgBuildPlan(type: ImgApiType, model: string, prompt: string, params: I
   }
   if (type === 'minimax') {
     const req = imgMinimaxRequest(model, prompt, params, refCount)
+    const omitAuth = params.noAuth === true
     return {
       kind: 'json', endpoint: req.endpoint, method: 'POST',
-      headers: { Authorization: '{{APIKEY}}', 'Content-Type': 'application/json' },
-      body: req.body, minimaxGateway: true,
+      headers: omitAuth
+        ? { 'Content-Type': 'application/json' }
+        : { Authorization: '{{APIKEY}}', 'Content-Type': 'application/json' },
+      body: req.body, minimaxGateway: true, omitAuth,
     }
   }
   const body: any = {
@@ -894,7 +899,17 @@ function imgDataUriBytes(dataUri: string): Uint8Array | null {
 function imgDeriveTargets(type: ImgApiType, plan: ImgPlan): Record<string, any> {
   const t: Record<string, any> = {}
   const body = plan.kind === 'json' ? plan.body : (plan.multipart?.fields) || {}
-  if (type === 'minimax') Object.assign(t, imgMinimaxTargets(body))
+  if (type === 'minimax') {
+    Object.assign(t, imgMinimaxTargets(body))
+    if (plan.omitAuth) {
+      t.strictReject = true
+      t.expectedHttp = 401
+      t.rejectCheck = '鉴权'
+      delete t.wReq
+      delete t.hReq
+      delete t.formatInfo
+    }
+  }
   if (type === 'openai' || type === 'seedream' || type === 'volcanoArk') {
     const s = body.size
     if (typeof s === 'string' && /^\d+x\d+$/i.test(s)) { const [w, h] = s.toLowerCase().split('x').map(Number); t.wReq = w; t.hReq = h; t.sizeReq = s }
@@ -1211,6 +1226,9 @@ function imgBuildCases(t: ImgApiType, model = '', endpoint: ImgGeminiEndpoint = 
 function imgBuildChecks(rec: ImgRecord): ImgCheck[] {
   const c: ImgCheck[] = []
   const t = rec.targets || {}
+  if (rec.apiType === 'minimax' && t.strictReject) {
+    return imgMinimaxRejectChecks({ status: rec.status, ok: !!rec.ok, raw: rec.rawSnippet || '', targets: t })
+  }
   if (imgExpectedRejected(rec)) {
     // 官方没承诺的参数被上游 4xx 明确拒绝：算预期结果
     return [{ name: t.rejectCheck || '输出格式', target: t.strictReject ? 'HTTP 4xx 拒绝' : '拒绝或按请求出图', actual: `HTTP ${rec.status} 已拒绝`, pass: true }]
@@ -2210,8 +2228,7 @@ function ImgApiTestTool() {
         }
       }
       rec.checks = imgBuildChecks(rec)
-      const v = imgVerdict(rec.checks)
-      c.status = imgExpectedRejected(rec) ? 'pass' : rec.ok ? (v.level === 'ok' ? 'pass' : 'fail') : 'error'
+      c.status = imgClassify(rec)
     } catch (e: any) {
       rec.ok = false
       rec.error = e?.message || String(e)
