@@ -111,6 +111,52 @@ test('MiniMax-H3-Image：oinone 加 /minimax，1K 按 usage 通过，尺寸冲�
   expect(seen[3].headers.authorization).toBeFalsy()
 })
 
+test('MiniMax 流式：文生和编辑都只加 stream，编辑参考图不是写死的地址', async ({ page }) => {
+  const seen: { url: string; body: any }[] = []
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+  await page.goto('/')
+  await page.route('https://example.com/**', route => route.fulfill({ status: 200, contentType: 'image/png', body: png }))
+  await page.route('**/v1/images/**', async route => {
+    const body = route.request().postDataJSON()
+    seen.push({ url: route.request().url(), body })
+    const kind = route.request().url().includes('/edits') ? 'image_edit' : 'image_generation'
+    const sse = [
+      ': keepalive',
+      '',
+      `event: ${kind}.partial_succeeded`,
+      `data: ${JSON.stringify({ type: `${kind}.partial_succeeded`, url: 'https://example.com/h3-stream.jpg', size: '1024x1024', output_format: 'jpeg' })}`,
+      '',
+      `event: ${kind}.completed`,
+      `data: ${JSON.stringify({ type: `${kind}.completed`, usage: { input_tokens: 11, total_tokens: 40 }, request_id: 'stream-rid' })}`,
+      '',
+    ].join('\n')
+    await route.fulfill({ status: 200, contentType: 'text/event-stream', headers: CORS, body: sse })
+  })
+  await addChannel(page, '流式渠道', 'https://api.oinone.top')
+  await openMinimax(page)
+
+  const text = page.locator('[data-case-name="流式 · 文生"]')
+  await text.getByText('流式 · 文生', { exact: true }).click()
+  await expect(text.getByText('POST /minimax/v1/images/generations', { exact: true })).toBeVisible()
+  await expect(text.locator('textarea')).toHaveValue(/"stream": true/)
+  await expect(text.locator('textarea')).not.toHaveValue(/response_format/)
+  await text.getByRole('button', { name: '▶ 运行此用例' }).click()
+  await expect(text.getByText('✓ 通过 1/1')).toBeVisible()
+  expect(seen[0].url).toBe('https://api.oinone.top/minimax/v1/images/generations')
+  expect(seen[0].body.stream).toBe(true)
+  expect(seen[0].body.response_format).toBeUndefined()
+
+  const edit = page.locator('[data-case-name="流式 · 编辑"]')
+  await edit.getByText('流式 · 编辑', { exact: true }).click()
+  await expect(edit.getByText('POST /minimax/v1/images/edits', { exact: true })).toBeVisible()
+  await edit.getByRole('button', { name: '▶ 运行此用例' }).click()
+  await expect(edit.getByText('✓ 通过 1/1')).toBeVisible()
+  expect(seen[1].url).toBe('https://api.oinone.top/minimax/v1/images/edits')
+  expect(seen[1].body.stream).toBe(true)
+  expect(seen[1].body.response_format).toBeUndefined()
+  expect(String(seen[1].body.images[0].image_url)).toMatch(/^data:image\/png/)
+})
+
 test('MiniMax-H3-Image：api.minimax.io 不加 /minimax', async ({ page }) => {
   await page.goto('/')
   await addChannel(page, '官方 MiniMax', 'https://api.minimax.io')

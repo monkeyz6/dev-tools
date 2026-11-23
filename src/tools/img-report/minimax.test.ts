@@ -21,8 +21,10 @@ import {
   imgMinimaxRequest,
   imgMinimaxTargets,
   imgMinimaxUrl,
+  imgMinimaxStreamChecks,
   imgParseMinimaxContextIr,
   imgParseMinimaxEcho,
+  imgParseMinimaxSse,
 } from './minimax.ts'
 import { imgClassify } from './summary.ts'
 import type { ImgMinimaxEcho, ImgRecord } from './types.ts'
@@ -134,6 +136,22 @@ describe('imgMinimaxRequest', () => {
     assert.equal(empty.body.prompt, '')
     assert.equal('images' in empty.body, false)
     assert.equal(IMG_MINIMAX_CASES.filter(item => String(item.params.contextIr || '')).length, 3)
+  })
+
+  it('流式文生和编辑只加 stream，不写 response_format，编辑不写死图片地址', () => {
+    const text = imgMinimaxRequest(IMG_MINIMAX_MODEL, '左栏', { aspect_ratio: '1:1', area: '1K', n: 1, stream: true }, 0)
+    assert.equal(text.endpoint, IMG_MINIMAX_GENERATIONS)
+    assert.equal(text.stream, true)
+    assert.equal(text.timeoutMs, 600_000)
+    assert.equal(text.body.stream, true)
+    assert.equal('response_format' in text.body, false)
+
+    const edit = imgMinimaxRequest(IMG_MINIMAX_MODEL, '把这张图改成水彩画风格，保留主体', { aspect_ratio: '1:1', area: '1K', n: 1, stream: true }, 1)
+    assert.equal(edit.endpoint, IMG_MINIMAX_EDITS)
+    assert.equal(edit.body.stream, true)
+    assert.equal('response_format' in edit.body, false)
+    assert.deepEqual(edit.body.images, [{ image_url: '__REF_1_URL_OR_DATAURI__' }])
+    assert.equal(IMG_MINIMAX_CASES.filter(item => item.params.stream === true).length, 2)
   })
 })
 
@@ -313,6 +331,30 @@ describe('imgMinimaxErrorChecks', () => {
       checks: accepted,
     } as Pick<ImgRecord, 'apiType' | 'expect' | 'ok' | 'status' | 'targets' | 'checks'>
     assert.equal(imgClassify(rec as ImgRecord), 'fail')
+  })
+})
+
+describe('imgMinimaxStream', () => {
+  it('忽略 keepalive，文生和编辑的成功事件都要 http(s) 地址', () => {
+    const raw = [
+      ': keepalive',
+      '',
+      'event: image_edit.partial_succeeded',
+      'data: {"type":"image_edit.partial_succeeded","url":"https://example.com/edit.jpg","size":"1024x1024","output_format":"jpeg"}',
+      'event: image_generation.partial_succeeded',
+      'data: {"type":"image_generation.partial_succeeded","url":"data:image/png;base64,aaaa"}',
+      'event: image_edit.completed',
+      'data: {"type":"image_edit.completed","usage":{"input_tokens":3,"total_tokens":9},"request_id":"rid-1"}',
+    ].join('\n')
+    const parsed = imgParseMinimaxSse(raw)
+    assert.deepEqual(parsed.images.map(item => item.url), ['https://example.com/edit.jpg'])
+    assert.equal(parsed.echo.requestId, 'rid-1')
+    assert.equal(parsed.echo.usage?.inputTokens, 3)
+    const ok = imgMinimaxStreamChecks({ status: 200, ok: true, images: parsed.images, echo: parsed.echo })
+    assert.equal(ok.find(item => item.name === '请求成功')?.pass, true)
+    const empty = imgMinimaxStreamChecks({ status: 200, ok: true, images: [], echo: parsed.echo })
+    assert.equal(empty.find(item => item.name === '请求成功')?.pass, false)
+    assert.equal(empty.find(item => item.name === '参数回显 · usage')?.info, true)
   })
 })
 

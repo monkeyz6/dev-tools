@@ -1,6 +1,7 @@
 // MiniMax-H3-Image 的请求、尺寸、回显和按 token 估价。纯函数，不依赖 React。
 // 官方文档 platform.minimax.io/docs/guides/image-generation（2026-11-10）。
-// 只覆盖标准版。极速版、image-01 和流式不在这里。
+// 只覆盖标准版。极速版和 image-01 不在这里。
+// 流式是文生、编辑各一条：只加 stream=true，不写 response_format。
 // H3-Image-Context-IR 只加文生、编辑和空提示词三条，用来看渠道是否支持这个接口。
 
 import type { ImgCheck, ImgMinimaxEcho } from './types'
@@ -11,8 +12,9 @@ export const IMG_MINIMAX_PRICE_SEED = 'minimax-h3-image-v1'
 export const IMG_MINIMAX_GENERATIONS = '/v1/images/generations'
 export const IMG_MINIMAX_EDITS = '/v1/images/edits'
 export const IMG_MINIMAX_CONTEXT_IR = '/v1/h3_image_context_ir'
-/** 官方写服务端最多等 600 秒。只给 Context-IR 这三条用，出图仍是 120 秒。 */
+/** 官方写服务端最多等 600 秒。Context-IR 和流式用这个值，其余出图仍是 120 秒。 */
 export const IMG_MINIMAX_CONTEXT_IR_TIMEOUT_MS = 600_000
+export const IMG_MINIMAX_STREAM_TIMEOUT_MS = 600_000
 
 /** 价格表三档，单位是美元/百万 token。标准版官方标价。 */
 export const IMG_MINIMAX_RATE_TIERS = [
@@ -113,6 +115,19 @@ export const IMG_MINIMAX_CASES: ImgMinimaxCaseDef[] = [
     params: { contextIr: 'empty' },
     expect: 'unsupported',
   },
+  {
+    name: '流式 · 文生',
+    desc: 'POST /v1/images/generations，只加 stream=true，不写 response_format。SSE 忽略 keepalive。HTTP 2xx 且至少一条成功事件带 http(s) 地址算支持。尺寸、用量、request_id 只记 info。超时 600 秒。',
+    params: { aspect_ratio: '1:1', area: '1K', n: 1, stream: true },
+  },
+  {
+    name: '流式 · 编辑',
+    desc: 'POST /v1/images/edits，stream=true。一张画布合成参考图，不写死图片地址，也不写 response_format。成功口径与文生流式相同。超时 600 秒。',
+    params: { aspect_ratio: '1:1', area: '1K', n: 1, stream: true },
+    needRef: true,
+    synthRefs: { count: 1, mime: 'image/png' },
+    prompt: '把这张图改成水彩画风格，保留主体',
+  },
 ]
 
 /** 官方 OaiErrorDetail.type。状态码能对上时必须全等，不接受网关自造的 type。 */
@@ -194,6 +209,8 @@ export function imgMinimaxRequest(model: string, prompt: string, params: Record<
   contextIr?: boolean
   /** 不随请求发送。只有「空提示词」这条才把空 prompt 当成预期 400。 */
   contextIrEmpty?: boolean
+  /** 不随请求发送。stream=true 时按 SSE 读图，超时 600 秒。 */
+  stream?: boolean
   timeoutMs?: number
 } {
   const mode = text(params.contextIr)
@@ -234,7 +251,13 @@ export function imgMinimaxRequest(model: string, prompt: string, params: Record<
   if (edit) {
     body.images = Array.from({ length: refCount }, (_, i) => ({ image_url: `__REF_${i + 1}_URL_OR_DATAURI__` }))
   }
-  return { endpoint: edit ? IMG_MINIMAX_EDITS : IMG_MINIMAX_GENERATIONS, body }
+  const stream = params.stream === true
+  if (stream) body.stream = true
+  return {
+    endpoint: edit ? IMG_MINIMAX_EDITS : IMG_MINIMAX_GENERATIONS,
+    body,
+    ...(stream ? { stream: true, timeoutMs: IMG_MINIMAX_STREAM_TIMEOUT_MS } : {}),
+  }
 }
 
 function fieldSet(body: Record<string, unknown>, key: string): boolean {
@@ -246,6 +269,7 @@ function fieldSet(body: Record<string, unknown>, key: string): boolean {
 export function imgMinimaxTargets(body: Record<string, unknown> | null | undefined): Record<string, unknown> {
   const src = body || {}
   const t: Record<string, unknown> = {}
+  if (src.stream === true) t.stream = true
   if (!text(src.output_format)) t.formatInfo = true
   const size = text(src.size)
   const pixels = pixelSize(size)
@@ -388,6 +412,109 @@ export function imgMinimaxContextIrChecks(input: {
     name: '参数回显 · usage',
     target: 'usage.input_tokens',
     actual: hasUsage ? `in ${usage?.inputTokens ?? '—'} / total ${usage?.totalTokens ?? '—'}` : '响应没有 usage',
+    pass: true,
+    info: true,
+  })
+  const requestId = input.echo?.requestId || ''
+  checks.push({
+    name: '参数回显 · request_id',
+    target: '根上 request_id',
+    actual: requestId || '响应没有 request_id',
+    pass: true,
+    info: true,
+  })
+  return checks
+}
+
+export interface ImgMinimaxSseImage {
+  url: string
+  size: string | null
+  outputFormat: string | null
+}
+
+function minimaxUsageFrom(usage: Record<string, unknown> | null): ImgMinimaxEcho['usage'] {
+  if (!usage) return null
+  const inputDetails = asRecord(usage.input_tokens_details)
+  const outputDetails = asRecord(usage.output_tokens_details)
+  return {
+    inputTokens: num(usage.input_tokens),
+    outputTokens: num(usage.output_tokens),
+    textTokens: num(inputDetails?.text_tokens),
+    imageInTokens: num(inputDetails?.image_tokens),
+    imageOutTokens: num(outputDetails?.image_tokens),
+    totalTokens: num(usage.total_tokens),
+  }
+}
+
+/** 读 SSE。以冒号开头的 keepalive 丢掉。文生和编辑的成功事件都认 partial_succeeded。 */
+export function imgParseMinimaxSse(raw: string): { images: ImgMinimaxSseImage[]; echo: ImgMinimaxEcho } {
+  const images: ImgMinimaxSseImage[] = []
+  let requestId: string | null = null
+  let usage: ImgMinimaxEcho['usage'] = null
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('data:')) continue
+    const payload = trimmed.slice(5).trim()
+    if (!payload || payload === '[DONE]') continue
+    let json: unknown
+    try { json = JSON.parse(payload) } catch { continue }
+    const root = asRecord(json)
+    if (!root) continue
+    if (typeof root.request_id === 'string' && root.request_id.trim()) requestId = root.request_id.trim()
+    const parsedUsage = minimaxUsageFrom(asRecord(root.usage))
+    if (parsedUsage) usage = parsedUsage
+    const type = typeof root.type === 'string' ? root.type : ''
+    if (!type.endsWith('partial_succeeded')) continue
+    const url = typeof root.url === 'string' ? root.url.trim() : ''
+    if (!/^https?:\/\//i.test(url)) continue
+    images.push({
+      url,
+      size: typeof root.size === 'string' && root.size.trim() ? root.size.trim() : null,
+      outputFormat: typeof root.output_format === 'string' && root.output_format.trim() ? root.output_format.trim() : null,
+    })
+  }
+  return {
+    images,
+    echo: {
+      sizes: images.map(item => item.size),
+      outputFormat: images.find(item => item.outputFormat)?.outputFormat || null,
+      usage,
+      requestId,
+    },
+  }
+}
+
+/** 流式只把「有没有 http(s) 图」计入通过率。尺寸、用量、request_id 缺失只记 info。 */
+export function imgMinimaxStreamChecks(input: {
+  status: number
+  ok: boolean
+  images: { url?: string | null }[]
+  echo: ImgMinimaxEcho | null | undefined
+}): ImgCheck[] {
+  const count = input.images.filter(item => /^https?:\/\//i.test(item.url || '')).length
+  const httpOk = input.ok && input.status >= 200 && input.status < 300
+  const checks: ImgCheck[] = [{
+    name: '请求成功',
+    target: 'HTTP 2xx 且至少一张 http(s) 图',
+    actual: httpOk
+      ? (count ? `HTTP ${input.status}，${count} 张` : `HTTP ${input.status}，没有图片地址`)
+      : `HTTP ${input.status}`,
+    pass: httpOk && count > 0,
+  }]
+  const sizes = (input.echo?.sizes || []).filter((item): item is string => !!item)
+  checks.push({
+    name: '参数回显 · size',
+    target: '事件里的尺寸',
+    actual: sizes.length ? sizes.join('，') : '响应没有 size',
+    pass: true,
+    info: true,
+  })
+  const usage = input.echo?.usage
+  const hasUsage = !!usage && (usage.inputTokens != null || usage.outputTokens != null || usage.totalTokens != null)
+  checks.push({
+    name: '参数回显 · usage',
+    target: 'usage',
+    actual: hasUsage ? `in ${usage?.inputTokens ?? '—'} / out ${usage?.outputTokens ?? '—'} / total ${usage?.totalTokens ?? '—'}` : '响应没有 usage',
     pass: true,
     info: true,
   })
