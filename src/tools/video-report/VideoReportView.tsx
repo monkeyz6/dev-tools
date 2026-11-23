@@ -84,9 +84,11 @@ function VideoReportView({ records, renderDetail, rootRef }: {
   const s = useMemo(() => videoBuildReportSummary(records), [records])
   const { overall, capabilities, rows, meta } = s
   const unsupported = capabilities.filter(c => c.level !== 'ok')
-  const timeRange = meta.firstAt && meta.lastAt && meta.lastAt - meta.firstAt >= 1000
-    ? `${videoFmtTime(meta.firstAt).slice(11)} — ${videoFmtTime(meta.lastAt).slice(11)}`
-    : undefined
+  const maxConcurrency = Math.max(1, ...records.map(r => r.concurrency ?? 1))
+  const timeRange = [
+    meta.firstAt && meta.lastAt && meta.lastAt - meta.firstAt >= 1000 ? `${videoFmtTime(meta.firstAt).slice(11)} — ${videoFmtTime(meta.lastAt).slice(11)}` : '',
+    maxConcurrency > 1 ? `并发 ${maxConcurrency}（耗时含排队）` : '',
+  ].filter(Boolean).join(' · ') || undefined
   const urlOnly = records.some(r => r.videoUrl && !r.probe)
 
   return (

@@ -98,9 +98,9 @@ export function CustomInput({ value, onChange, placeholder, className = '', type
 }
 
 // Fully custom Select — replaces native <select>
-export function CustomSelect({ value, onChange, options, className = '' }: {
+export function CustomSelect({ value, onChange, options, className = '', disabled }: {
   value: string; onChange: (v: string) => void
-  options: { value: string; label: string }[]; className?: string
+  options: { value: string; label: string }[]; className?: string; disabled?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [focused, setFocused] = useState(false)
@@ -132,6 +132,7 @@ export function CustomSelect({ value, onChange, options, className = '' }: {
   return (
     <div ref={ref} className={`relative w-full min-w-0 ${className}`}>
       <button
+        disabled={disabled}
         onClick={() => setOpen(o => !o)}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
@@ -145,6 +146,7 @@ export function CustomSelect({ value, onChange, options, className = '' }: {
           color: 'var(--text)',
           fontSize: 14,
           fontFamily: 'inherit',
+          ...(disabled ? { cursor: 'not-allowed', opacity: 0.55 } : {}),
         }}
       >
         <span className="min-w-0 flex-1 truncate" style={{ color: selected ? 'var(--text)' : 'var(--t3)' }} title={selected?.label ?? ''}>{selected?.label ?? '选择…'}</span>

@@ -894,3 +894,86 @@ test('oinone / ainowork 带 /byteplus，末尾已有则不重复，其它根不�
   await expect.poll(() => hits.length).toBe(3)
   expect(hits[2]).toBe('https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks')
 })
+
+test('并发批量：素材依赖按序放行，独立文生并行提交', async ({ page }) => {
+  await installVideoMetaStub(page)
+  const now = () => Date.now()
+  const actions: { action: string; start: number; end: number }[] = []
+  const taskSpans: { start: number; end: number; asset: boolean }[] = []
+  await page.route(url => /[?&]Action=/.test(String(url)), async route => {
+    if (route.request().method() === 'OPTIONS') {
+      await route.fulfill({ status: 204, headers: CORS })
+      return
+    }
+    const action = new URL(route.request().url()).searchParams.get('Action') || ''
+    const body = route.request().postDataJSON()
+    const rec = { action, start: now(), end: 0 }
+    actions.push(rec)
+    if (action === 'CreateAssetGroup') {
+      await route.fulfill({ status: 200, contentType: 'application/json', headers: CORS, body: JSON.stringify({ Result: { Id: 'grp_p' } }) })
+    } else if (action === 'CreateAsset') {
+      await route.fulfill({ status: 200, contentType: 'application/json', headers: CORS, body: JSON.stringify({ Result: { Id: `ast_${body?.Name}` } }) })
+    } else if (action === 'GetAsset') {
+      await route.fulfill({ status: 200, contentType: 'application/json', headers: CORS, body: JSON.stringify({ Result: { Status: 'Active' } }) })
+    } else {
+      await route.fulfill({ status: 404, body: 'no' })
+    }
+    rec.end = now()
+  })
+  await page.route(url => String(url).includes('/api/v3/contents/generations/tasks'), async route => {
+    if (route.request().method() === 'OPTIONS') {
+      await route.fulfill({ status: 204, headers: CORS })
+      return
+    }
+    const body = route.request().method() === 'POST' ? route.request().postDataJSON() : null
+    const span = { start: now(), end: 0, asset: !!body && JSON.stringify(body).includes('asset://') }
+    if (route.request().method() === 'POST') taskSpans.push(span)
+    await new Promise(r => setTimeout(r, 300))
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: { ...CORS, 'x-oneapi-request-id': 'vid-par-1' },
+      body: JSON.stringify({ id: 'task_p', status: 'succeeded', content: { video_url: officialCn('p.mp4') }, ratio: '16:9', duration: 5 }),
+    })
+    span.end = now()
+  })
+  await routeOfficialVideo(page)
+
+  await page.goto('/tools/videotest')
+  await page.getByRole('button', { name: '渠道管理', exact: true }).click()
+  await page.getByPlaceholder('例如：主线-oinone').fill('并发渠道')
+  await page.getByPlaceholder('https://api.oinone.top').fill('https://mock.example')
+  await page.getByPlaceholder('sk-xxxxxxxx').fill('sk-test-1234567890')
+  await page.getByRole('button', { name: '保存渠道' }).click()
+  await page.getByRole('button', { name: '批量测试', exact: true }).click()
+  await page.getByRole('switch').click()
+  await expect(page.getByText('素材组', { exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: '串行', exact: true }).click()
+  await page.getByRole('button', { name: '并发 3', exact: true }).click()
+
+  const selectAll = page.locator('label:has-text("全选") input[type="checkbox"]')
+  if (!await selectAll.isChecked()) await selectAll.check()
+  await selectAll.uncheck()
+  for (const name of ['素材组', '素材登记', '文生 · 仅必填', '720p · 21:9 · 5s', '首尾帧']) {
+    await page.locator(`[data-case-name="${name}"] input[type="checkbox"]`).check()
+  }
+  await page.getByRole('button', { name: '▶ 运行选中' }).click()
+  await expect(page.getByText('批量测试结束')).toBeVisible({ timeout: 60000 })
+
+  const group = actions.find(a => a.action === 'CreateAssetGroup')
+  const creates = actions.filter(a => a.action === 'CreateAsset')
+  expect(group).toBeTruthy()
+  expect(creates.length).toBeGreaterThan(0)
+  // 素材组的响应落定后才发出 CreateAsset（素材登记等素材组）
+  for (const c of creates) expect(c.start).toBeGreaterThanOrEqual(group!.end)
+  // 带素材位的用例等素材登记全部完成后才提交任务
+  const assetTasks = taskSpans.filter(s => s.asset)
+  expect(assetTasks.length).toBeGreaterThan(0)
+  const materialDone = Math.max(...actions.map(a => a.end))
+  for (const t of assetTasks) expect(t.start).toBeGreaterThanOrEqual(materialDone)
+  // 两条互不依赖的文生用例并行提交、时间窗有交叠
+  const plain = taskSpans.filter(s => !s.asset)
+  expect(plain.length).toBeGreaterThanOrEqual(2)
+  expect(plain.some(a => plain.some(b => a !== b && a.start < b.end && b.start < a.end))).toBeTruthy()
+})

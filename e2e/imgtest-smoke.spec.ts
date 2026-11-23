@@ -508,3 +508,76 @@ test('历史批次较多时不会被压扁', async ({ page }) => {
   await expect(batches.first().locator('tbody tr')).toHaveCount(1)
   await expect(batches.first().locator('tbody tr').first()).toBeVisible()
 })
+
+test('批量并发：默认串行，并发 3 落到记录与批次并持久化', async ({ page }) => {
+  await page.goto('/')
+  const b64 = await page.evaluate(() => {
+    const c = document.createElement('canvas')
+    c.width = 1024; c.height = 1024
+    const ctx = c.getContext('2d')!
+    ctx.fillStyle = '#7c3aed'
+    ctx.fillRect(0, 0, 1024, 1024)
+    return c.toDataURL('image/png').split(',')[1]
+  })
+  let inflight = 0
+  let maxSerial = 0
+  let maxPar = 0
+  let phase: 'serial' | 'par' = 'serial'
+  await page.route('**/v1/images/generations', async route => {
+    if (route.request().method() === 'OPTIONS') {
+      await route.fulfill({ status: 204, headers: { ...CORS, 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' } })
+      return
+    }
+    inflight++
+    if (phase === 'serial') maxSerial = Math.max(maxSerial, inflight)
+    else maxPar = Math.max(maxPar, inflight)
+    await new Promise(r => setTimeout(r, 300))
+    inflight--
+    await route.fulfill({ status: 200, contentType: 'application/json', headers: CORS, body: JSON.stringify({ data: [{ b64_json: b64 }] }) })
+  })
+
+  await page.getByText('图片接口测试').click()
+  await page.getByRole('button', { name: '渠道管理', exact: true }).click()
+  await page.getByPlaceholder('例如：主线-oinone').fill('档位渠道')
+  await page.getByPlaceholder('https://api.oinone.top').fill('https://mock.example')
+  await page.getByPlaceholder('sk-xxxxxxxx').fill('sk-test-1234567890')
+  await page.getByRole('button', { name: '保存渠道' }).click()
+  await page.getByRole('button', { name: '批量测试', exact: true }).click()
+
+  // 只留三条都走 images/generations 的用例
+  await page.getByLabel('全选').uncheck()
+  for (const name of ['方形 1024×1024', '2K 方形 2048×2048', '竖版 1024×1536']) {
+    await page.locator(`[data-case-name="${name}"] input[type="checkbox"]`).check()
+  }
+  const runSelected = page.getByRole('button', { name: '▶ 运行选中' })
+  const recordCount = () => readHistoryStore(page, 'imgtest').then(l => l.length)
+
+  // 默认串行：路由里在飞峰值必须是 1
+  await runSelected.click()
+  await expect.poll(recordCount, { timeout: 20000 }).toBe(3)
+  expect(maxSerial).toBe(1)
+
+  // 调成并发 3 再跑一轮：在飞峰值落在 2..3
+  await page.getByRole('button', { name: '串行', exact: true }).click()
+  await page.getByRole('button', { name: '并发 3', exact: true }).click()
+  phase = 'par'
+  await runSelected.click()
+  await expect.poll(recordCount, { timeout: 20000 }).toBe(6)
+  expect(maxPar).toBeGreaterThanOrEqual(2)
+  expect(maxPar).toBeLessThanOrEqual(3)
+
+  // 第二轮的记录带 concurrency=3，串行那轮不写这个字段
+  const hist = await readHistoryStore(page, 'imgtest')
+  expect(hist.filter(r => r.concurrency === 3)).toHaveLength(3)
+  expect(hist.filter(r => r.concurrency === undefined)).toHaveLength(3)
+
+  // 批次行只有并发批显示徽标
+  await page.getByRole('button', { name: /^历史记录/ }).click()
+  await expect(page.getByTestId('imgtest-batch').first()).toContainText('并发 3')
+  await expect(page.getByTestId('imgtest-batch').nth(1)).not.toContainText('并发')
+
+  // 档位存进 imgtest-ui，刷新后下拉仍是并发 3
+  await expect.poll(async () => JSON.parse(await readKv(page, 'imgtest-ui') || '{}').concurrency).toBe(3)
+  await page.reload()
+  await expect(page.getByRole('button', { name: '并发 3', exact: true })).toBeVisible()
+})

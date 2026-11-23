@@ -21,6 +21,8 @@ export interface ImgBatch {
   passed: number
   failed: number
   errored: number
+  /** 批内记录的最高并发档；1 表示串行 */
+  concurrency: number
   /** 无 runId 的旧记录靠时间窗口兜底分组，展示时可以标一下 */
   legacy: boolean
 }
@@ -46,6 +48,7 @@ function imgBatchOf(id: string, records: ImgRecord[], legacy: boolean): ImgBatch
     apiType: sorted[0]?.apiType ?? 'openai',
     models,
     passed, failed, errored,
+    concurrency: Math.max(1, ...sorted.map(r => r.concurrency ?? 1)),
     legacy,
   }
 }

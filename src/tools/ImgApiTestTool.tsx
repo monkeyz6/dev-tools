@@ -4,6 +4,7 @@ import React, { useState, useCallback, useRef, useEffect, useLayoutEffect, useMe
 import { Btn, Label, Card, Badge, CustomInput, CustomSelect, SearchableSelect, CustomTextarea, Toggle, SegmentedControl, SectionTitle, CopyBtn } from '../shared/ui'
 import { historyDbGetAll, historyDbPutOne, historyDbDeleteOne, historyDbDeleteMany, historyDbClear, historyDbMigrateFromLocalStorage } from '../shared/history-db'
 import { useDebouncedPersist } from '../shared/use-debounced-persist'
+import { clampConcurrency, runPool } from '../shared/run-pool'
 import { uniqueCopyName } from '../shared/channel-copy'
 import { IMG_API_LABEL, imgFmtTime } from './img-report/types'
 import type { ImgApiType, ImgC2paResult, ImgCarrier, ImgCheck, ImgGeminiEndpoint, ImgGenerateContentMeta, ImgInteractionMeta, ImgMinimaxEcho, ImgOpenAiEcho, ImgRecImage, ImgRecord } from './img-report/types'
@@ -624,7 +625,7 @@ async function imgHistTrim(): Promise<void> {
   const overflow = list.filter(r => !keep.has(r.id))
   if (overflow.length) await historyDbDeleteMany('imgtest', overflow.map(r => r.id))
 }
-function imgLoadUi(): { apiType?: ImgApiType; model?: string; prompt?: string; geminiEndpoint?: ImgGeminiEndpoint; seedreamFamily?: ImgSeedreamFamily } {
+function imgLoadUi(): { apiType?: ImgApiType; model?: string; prompt?: string; geminiEndpoint?: ImgGeminiEndpoint; seedreamFamily?: ImgSeedreamFamily; concurrency?: number } {
   if (typeof window === 'undefined') return {}
   try {
     const raw = kvGet(IMG_UI_KEY)
@@ -1827,6 +1828,7 @@ const ImgHistoryPane = React.memo(function ImgHistoryPane({
                 <span className="text-xs font-mono max-w-[220px] truncate" style={{ color: 'var(--t2)' }} title={b.models.join(' / ')}>{b.models.join(' / ') || '—'}</span>
                 <span className="text-xs" style={{ color: 'var(--t3)' }}>{b.records.length} 个用例</span>
                 <Badge color={b.passed === b.records.length ? 'ok' : b.passed === 0 ? 'err' : 'warn'}>通过 {b.passed}/{b.records.length}</Badge>
+                {b.concurrency > 1 && <Badge>并发 {b.concurrency}</Badge>}
                 {b.legacy && <Badge>旧记录</Badge>}
                 <div className="ml-auto flex items-center gap-1.5" onClick={e => e.stopPropagation()}>
                   <Btn small variant="primary" onClick={() => onRestore(b)}>↺ 还原到工作台</Btn>
@@ -1864,6 +1866,7 @@ function ImgApiTestTool() {
   const [seedreamFamily, setSeedreamFamily] = useState<ImgSeedreamFamily>(() => imgLoadSeedreamFamily(ui0.seedreamFamily))
   const seedreamFamilyRef = useRef<ImgSeedreamFamily>(imgLoadSeedreamFamily(ui0.seedreamFamily))
   const [prompt, setPrompt] = useState(ui0.prompt ?? '一只在月球上喝咖啡的猫，电影质感')
+  const [concurrency, setConcurrency] = useState(() => clampConcurrency(ui0.concurrency))
   const [refImages, setRefImages] = useState<ImgRef[]>([])
   const [prices, setPrices] = useState<ImgPrice[]>(() => imgLoadPrices())
   const [rateStr, setRateStr] = useState(() => imgLoadRate())
@@ -1910,7 +1913,7 @@ function ImgApiTestTool() {
   useEffect(() => { refImagesRef.current = refImages }, [refImages])
   useEffect(() => { channelsRef.current = channels }, [channels])
   useEffect(() => { casesRef.current = cases }, [cases])
-  useEffect(() => { historyRef.current = history }, [history])
+  useLayoutEffect(() => { historyRef.current = history }, [history])
   useEffect(() => { rateRef.current = parseFloat(rateStr) || IMG_DEFAULT_RATE }, [rateStr])
   useEffect(() => { c2paOnRef.current = c2paOn }, [c2paOn])
   useEffect(() => { seedreamFamilyRef.current = seedreamFamily }, [seedreamFamily])
@@ -1951,7 +1954,7 @@ function ImgApiTestTool() {
     })()
     return () => { cancelled = true }
   }, [])
-  useDebouncedPersist(() => { try { kvSet(IMG_UI_KEY, JSON.stringify({ apiType, model, prompt, geminiEndpoint, seedreamFamily })) } catch { /* ignore */ } }, [apiType, model, prompt, geminiEndpoint, seedreamFamily])
+  useDebouncedPersist(() => { try { kvSet(IMG_UI_KEY, JSON.stringify({ apiType, model, prompt, geminiEndpoint, seedreamFamily, concurrency })) } catch { /* ignore */ } }, [apiType, model, prompt, geminiEndpoint, seedreamFamily, concurrency])
   useEffect(() => {
     setCases(cs => cs.map(c => c.editedPreview == null ? { ...c, plan: null } : c))
   }, [apiType, model, prompt])
@@ -2168,7 +2171,7 @@ function ImgApiTestTool() {
   })
 
   // deferTrim：批量运行里每条只写入，整批结束后统一裁剪一次（裁剪要整库读出再分组）
-  const runCase = async (c: ImgCase, opts: { deferTrim?: boolean } = {}) => {
+  const runCase = async (c: ImgCase, opts: { deferTrim?: boolean; concurrency?: number } = {}) => {
     if (running && c.status !== 'running') { toastShow('正在批量运行中'); return }
     const ch = channelsRef.current.find(x => x.id === activeChId)
     if (!ch) { toastShow('请先在「渠道管理」添加并选择渠道'); return }
@@ -2277,6 +2280,7 @@ function ImgApiTestTool() {
       ok: false, error: null, rawSnippet: '', responseBodyComplete: true, images: [], returnedN: 0, durationMs: 0, checks: [],
       validationVersion: IMG_VALIDATION_VERSION,
       ...(plan.geminiEndpoint ? { geminiEndpoint: plan.geminiEndpoint } : {}),
+      ...(opts.concurrency && opts.concurrency > 1 ? { concurrency: opts.concurrency } : {}),
     }
     try {
       const resolved = await imgResolvePlan(plan, refs)
@@ -2537,19 +2541,22 @@ function ImgApiTestTool() {
     setRestoredFrom(null)
     stopRef.current = false
     try {
-      for (const c of list) {
-        if (stopRef.current) break
-        if (c.needRef && !c.synthRefs && refImagesRef.current.length === 0) {
-          c.status = 'error'
-          c.result = emptyRecord(c, activeChannel?.name || '', model.trim() || IMG_PLACEHOLDER_MODEL[apiType], '需要参考图但未提供')
-          setCases([...casesRef.current])
-          continue
-        }
-        try {
-          await runCase(c, { deferTrim: true })
-        } catch { /* 单个用例异常不中断批量 */ }
-        await new Promise(r => setTimeout(r, 150))
-      }
+      await runPool(list, {
+        limit: concurrency,
+        gapMs: 150,
+        shouldStop: () => stopRef.current,
+        run: async (c) => {
+          if (c.needRef && !c.synthRefs && refImagesRef.current.length === 0) {
+            c.status = 'error'
+            c.result = emptyRecord(c, activeChannel?.name || '', model.trim() || IMG_PLACEHOLDER_MODEL[apiType], '需要参考图但未提供')
+            setCases([...casesRef.current])
+            return
+          }
+          try {
+            await runCase(c, { deferTrim: true, concurrency })
+          } catch { /* 单个用例异常不中断批量 */ }
+        },
+      })
     } finally {
       setRunning(false)
       stopRef.current = false
@@ -2973,6 +2980,10 @@ function ImgApiTestTool() {
             <input type="checkbox" className="w-4 h-4 cursor-pointer" style={{ accentColor: 'var(--accent)' }} checked={selAll} onChange={e => toggleSelAll(e.target.checked)} />
             全选
           </label>
+          <div className="flex items-center gap-1.5 text-xs select-none" style={{ color: 'var(--t2)' }}>
+            并发
+            <span className="w-24 inline-flex"><CustomSelect value={String(concurrency)} onChange={v => setConcurrency(clampConcurrency(v))} disabled={running} options={[{ value: '1', label: '串行' }, ...[2, 3, 4, 5, 6].map(n => ({ value: String(n), label: `并发 ${n}` }))]} /></span>
+          </div>
           <Btn small variant="primary" disabled={running} onClick={() => runList(cases.slice())}>▶ 全部运行</Btn>
           <Btn small variant="soft" disabled={running} onClick={() => { if (!selCases.length) { toastShow('请先选择用例'); return } runList(selCases.slice()) }}>▶ 运行选中</Btn>
           <Btn small variant="soft" disabled={running} onClick={async () => {
@@ -2981,7 +2992,10 @@ function ImgApiTestTool() {
             await runCase(next)
           }}>→ 逐个：运行下一个</Btn>
           <Btn small variant="ghost" disabled={running} onClick={resetRun}>↺ 重置状态</Btn>
-          <Btn small variant="danger" disabled={!running} onClick={() => { stopRef.current = true; toastShow('将在当前用例结束后停止') }}>■ 停止</Btn>
+          <Btn small variant="danger" disabled={!running} onClick={() => {
+            stopRef.current = true
+            toastShow(concurrency > 1 ? '将在进行中的用例全部结束后停止' : '将在当前用例结束后停止')
+          }}>■ 停止</Btn>
           <Btn small variant="soft" disabled={exportBusy || !cases.some(c => c.result)} onClick={() => startExport(cases.filter(c => c.result).map(c => c.result!), 'png')}>导出 PNG</Btn>
           <Btn small variant="soft" disabled={exportBusy || !cases.some(c => c.result)} onClick={() => startExport(cases.filter(c => c.result).map(c => c.result!), 'html')}>导出 HTML</Btn>
           <div className="flex-1 min-w-40 h-2 rounded-full overflow-hidden" style={{ background: 'var(--s2)' }}>
@@ -3070,6 +3084,7 @@ function ImgApiTestTool() {
                 <span>模型 <b style={{ color: 'var(--text)' }}>{imgEsc(detailRec.model)}</b></span>
                 <span>渠道 <b style={{ color: 'var(--text)' }}>{imgEsc(detailRec.channelName)}</b></span>
                 <span>接口 <b style={{ color: 'var(--text)' }}>{IMG_API_LABEL[detailRec.apiType] || detailRec.apiType}</b></span>
+                {(detailRec.concurrency ?? 1) > 1 && <span>并发 <b style={{ color: 'var(--text)' }}>{detailRec.concurrency}</b></span>}
                 <span>时间 <b style={{ color: 'var(--text)' }}>{imgFmtTime(detailRec.time)}</b></span>
               </div>
               {renderResultBody(detailRec, { hidePrice: hidePrices, defaultOpenReq: true })}

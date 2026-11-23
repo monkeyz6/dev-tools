@@ -114,7 +114,7 @@ export function omniSupportsResolution(model: string, resolution?: string): bool
   return OMNI_WIDE_RESOLUTIONS.has(key)
 }
 
-export function omniNeedsPrevious(def: VideoCaseDef): boolean {
+export function omniNeedsPrevious(def: { id: string }): boolean {
   return def.id === 'google-omni:edit' || def.id === 'google-omni:extend'
 }
 

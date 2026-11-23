@@ -17,6 +17,8 @@ export interface VideoBatch {
   failed: number
   errored: number
   unverified: number
+  /** 批内记录的最高并发档；1 表示串行 */
+  concurrency: number
   legacy: boolean
 }
 
@@ -42,6 +44,7 @@ function videoBatchOf(id: string, records: VideoRecord[], legacy: boolean): Vide
     models,
     apiType: videoApiTypeOf(sorted[0]?.apiType),
     passed, failed, errored, unverified,
+    concurrency: Math.max(1, ...sorted.map(r => r.concurrency ?? 1)),
     legacy,
   }
 }

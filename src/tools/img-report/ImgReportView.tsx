@@ -75,9 +75,11 @@ function ImgReportView({ records, renderDetail, rootRef }: {
   const s = useMemo(() => imgBuildReportSummary(records), [records])
   const { overall, capabilities, rows, meta } = s
   const unsupported = capabilities.filter(c => c.level !== 'ok')
-  const timeRange = meta.firstAt && meta.lastAt && meta.lastAt - meta.firstAt >= 1000
-    ? `${imgFmtTime(meta.firstAt).slice(11)} — ${imgFmtTime(meta.lastAt).slice(11)}`
-    : undefined
+  const maxConcurrency = Math.max(1, ...records.map(r => r.concurrency ?? 1))
+  const timeRange = [
+    meta.firstAt && meta.lastAt && meta.lastAt - meta.firstAt >= 1000 ? `${imgFmtTime(meta.firstAt).slice(11)} — ${imgFmtTime(meta.lastAt).slice(11)}` : '',
+    maxConcurrency > 1 ? `并发 ${maxConcurrency}（耗时含排队）` : '',
+  ].filter(Boolean).join(' · ') || undefined
   // 历史记录只存缩略图（最长边 ≤160px），从历史还原后导出的图会明显糊，得说一声
   const thumbOnly = records.some(r => (r.images || []).some(im => !im.dataUri && im.thumb))
 

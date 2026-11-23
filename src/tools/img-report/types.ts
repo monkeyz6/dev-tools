@@ -195,6 +195,8 @@ export interface ImgRecord {
   images: ImgRecImage[]
   returnedN: number
   durationMs: number
+  /** 这批跑的时候用的并发档；没有就是串行（旧记录都没有） */
+  concurrency?: number
   checks: ImgCheck[]
   validationVersion?: number
   /** 用例预期：unsupported = 官方未承诺支持，被 4xx 拒绝也算通过 */

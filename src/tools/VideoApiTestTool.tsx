@@ -1,9 +1,10 @@
 import { kvGet, kvSet, kvRemove } from '../shared/app-kv'
 import { useAmbientPause } from '../shared/use-ambient-pause'
-import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react'
+import React, { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from 'react'
 import { Btn, Label, Card, Badge, CustomInput, CustomSelect, EditableSelect, CustomTextarea, Toggle, SegmentedControl } from '../shared/ui'
 import { historyDbGetAll, historyDbPutOne, historyDbDeleteOne, historyDbDeleteMany, historyDbClear } from '../shared/history-db'
 import { useDebouncedPersist } from '../shared/use-debounced-persist'
+import { clampConcurrency, runPool } from '../shared/run-pool'
 import { uniqueCopyName } from '../shared/channel-copy'
 import { encryptLlmApiKey, decryptLlmApiKey } from '../shared/api-key-crypto'
 import { fetchVideoObjectUrl, probeVideoMeta, vidAspectRatio, vidCheckRatio, vidCheckResolution, vidFormatDuration, videoIsRemoteHttpUrl } from '../shared/video-meta'
@@ -37,6 +38,7 @@ import {
 } from './video-report/kling'
 import { videoClassify, videoScoreBucket, videoVerdict, videoWorkbenchExpect } from './video-report/summary'
 import { videoCanReprobe, videoCanRequery, videoHasUsableProbe, videoReprobeSrc, videoRetryAction, videoRetrySort, videoRetryTargets } from './video-report/retry'
+import { videoScheduleDeps } from './video-report/schedule'
 import { videoGroupBatches, videoTrimByBatch } from './video-report/batches'
 import { VIDEO_KIND_ROLES, videoApplyFeatureEcho, videoExtractEcho, videoAutoDurationChecks, videoDraftFinalContent, videoExtractFeatureEcho, videoFeatureChecks } from './video-report/seedance-features'
 import type { VideoDraftRef, VideoRoleSpec } from './video-report/seedance-features'
@@ -232,7 +234,7 @@ function videoLoadChannels(): VideoChannel[] {
 }
 
 function videoLoadUi(): {
-  apiType?: VideoApiType; model?: string; prompt?: string; testMaterials?: boolean
+  apiType?: VideoApiType; model?: string; prompt?: string; testMaterials?: boolean; concurrency?: number
   firstFrame?: string; lastFrame?: string; refImage?: string; refVideo?: string; refAudio?: string; sensitiveFace?: string
 } {
   if (typeof window === 'undefined') return {}
@@ -939,6 +941,7 @@ const VideoHistoryPane = React.memo(function VideoHistoryPane({
                 <button className="text-left flex-1 min-w-0" onClick={() => toggle(b.id)}>
                   <div className="text-sm font-semibold" style={{ color: 'var(--text)' }}>
                     {videoFmtTime(b.startAt)}
+                    {b.concurrency > 1 && <Badge>并发 {b.concurrency}</Badge>}
                     {b.legacy && <Badge>旧记录</Badge>}
                   </div>
                   <div className="text-[11px] mt-0.5" style={{ color: 'var(--t3)' }}>
@@ -1012,6 +1015,7 @@ function VideoApiTestTool() {
   const [model, setModel] = useState(ui0.model ?? videoDefaultModelFor(ui0ApiType))
   const [prompt, setPrompt] = useState(ui0.prompt ?? VIDEO_DEFAULT_PROMPT)
   const [testMaterials, setTestMaterials] = useState(ui0ApiType === 'seedance' && !!ui0.testMaterials)
+  const [concurrency, setConcurrency] = useState(() => clampConcurrency(ui0.concurrency))
   const [urls, setUrls] = useState<VideoMediaUrls>(() => {
     const loaded: VideoMediaUrls = {
       firstFrame: videoUrlOrDefault(ui0.firstFrame, 'firstFrame'),
@@ -1047,7 +1051,7 @@ function VideoApiTestTool() {
   const historyRef = useRef(history)
   const urlsRef = useRef(urls)
   const assetsRef = useRef<VideoAssets>({ groupId: null })
-  const omniSessionRef = useRef<{ lastInteractionId: string | null }>({ lastInteractionId: null })
+  const omniSessionRef = useRef<{ lastInteractionId: string | null; rank?: number }>({ lastInteractionId: null })
   /** 本轮「样片 · 480p」的任务 id 与成片规格，「样片转正式」引用它 */
   const seedanceSessionRef = useRef<{ draft: VideoDraftRef | null }>({ draft: null })
   const minimaxSessionRef = useRef<MinimaxSourceRef | null>(null)
@@ -1067,7 +1071,7 @@ function VideoApiTestTool() {
 
   useEffect(() => { channelsRef.current = channels }, [channels])
   useEffect(() => { casesRef.current = cases }, [cases])
-  useEffect(() => { historyRef.current = history }, [history])
+  useLayoutEffect(() => { historyRef.current = history }, [history])
   useEffect(() => { urlsRef.current = urls }, [urls])
   useEffect(() => { apiTypeRef.current = apiType }, [apiType])
   useEffect(() => () => { for (const u of omniBlobUrlsRef.current) URL.revokeObjectURL(u); omniBlobUrlsRef.current.clear() }, [])
@@ -1087,12 +1091,12 @@ function VideoApiTestTool() {
   useDebouncedPersist(() => {
     try {
       kvSet(VIDEO_UI_KEY, JSON.stringify({
-        apiType, model, prompt, testMaterials,
+        apiType, model, prompt, testMaterials, concurrency,
         firstFrame: urls.firstFrame, lastFrame: urls.lastFrame,
         refImage: urls.refImage, refVideo: urls.refVideo, refAudio: urls.refAudio, sensitiveFace: urls.sensitiveFace,
       }))
     } catch { /* ignore */ }
-  }, [apiType, model, prompt, testMaterials, urls])
+  }, [apiType, model, prompt, testMaterials, concurrency, urls])
 
   useEffect(() => {
     if (apiType !== 'seedance') return
@@ -1285,10 +1289,13 @@ function VideoApiTestTool() {
       el.src = playUrl
     } catch { /* 预览仍失败则保持黑场，成片探测另走 probe */ }
   }
-  const rememberOmniInteraction = (rec: VideoRecord) => {
+  // rank = 并发批量里用例在列表中的位置（串行与单条运行不传，照旧直接覆盖）。并发时完成顺序不定，只让列表更靠后的成功覆盖，编辑 / 延长取到的与串行一致
+  const rememberOmniInteraction = (rec: VideoRecord, rank?: number) => {
     if (videoApiTypeOf(rec.apiType) !== 'google-omni') return
     if (!rec.ok || !rec.taskId || (rec.expect ?? 'success') !== 'success') return
-    omniSessionRef.current.lastInteractionId = rec.taskId
+    const prev = omniSessionRef.current
+    if (rank != null && rank >= 0 && prev.lastInteractionId && prev.rank != null && rank < prev.rank) return
+    omniSessionRef.current = { lastInteractionId: rec.taskId, rank: rank != null && rank >= 0 ? rank : undefined }
   }
   const revokeOmniBlobs = () => {
     for (const u of omniBlobUrlsRef.current) URL.revokeObjectURL(u)
@@ -2244,7 +2251,7 @@ function VideoApiTestTool() {
       rec.taskId = parsed.id || rec.taskId
       rec.taskStatus = parsed.status
       await applyOmniOutput(rec, parsed.video, ch, apiKey)
-      rememberOmniInteraction(rec)
+      rememberOmniInteraction(rec, rec.concurrency ? casesRef.current.indexOf(c) : undefined)
     }
   }
 
@@ -2461,7 +2468,7 @@ function VideoApiTestTool() {
     }
   }, [cases])
 
-  const runCase = async (c: VideoCase) => {
+  const runCase = async (c: VideoCase, opts?: { concurrency?: number }) => {
     if (running && c.status !== 'running') { toastShow('正在批量运行中'); return }
     const ch = channelsRef.current.find(x => x.id === activeChId)
     if (!ch) { toastShow('请先在「渠道管理」添加并选择渠道'); return }
@@ -2483,6 +2490,7 @@ function VideoApiTestTool() {
       status: 0, respHeaders: {}, reqId: '', sentPreview: '',
       ok: false, error: null, rawSnippet: '', taskId: null, taskStatus: null, pollCount: 0,
       videoUrl: null, probe: null, usage: null, durationMs: 0, checks: [], pollLog: [],
+      ...(opts?.concurrency && opts.concurrency > 1 ? { concurrency: opts.concurrency } : {}),
     }
     try {
       if (apiType === 'google-omni') await runOmni(c, ch, apiKey, rec)
@@ -2533,10 +2541,12 @@ function VideoApiTestTool() {
     setRestoredFrom(null)
     stopRef.current = false
     try {
-      for (const c of ordered) {
-        if (stopRef.current) break
-        try { await runCase(c) } catch { /* continue */ }
-      }
+      await runPool(ordered, {
+        limit: concurrency,
+        deps: videoScheduleDeps(ordered, { materials: apiType === 'seedance' && testMaterials }),
+        shouldStop: () => stopRef.current,
+        run: async (c) => { try { await runCase(c, { concurrency }) } catch { /* continue */ } },
+      })
     } finally {
       setRunning(false)
       stopRef.current = false
@@ -2552,13 +2562,17 @@ function VideoApiTestTool() {
     setRunning(true)
     stopRef.current = false
     try {
-      for (const c of list) {
-        if (stopRef.current) break
-        try {
-          if (c.result && videoRetryAction(c.result) === 'requery') await requeryRecord(c.result)
-          else await runCase(c)
-        } catch { /* continue */ }
-      }
+      await runPool(list, {
+        limit: concurrency,
+        deps: videoScheduleDeps(list, { materials: apiType === 'seedance' && testMaterials }),
+        shouldStop: () => stopRef.current,
+        run: async (c) => {
+          try {
+            if (c.result && videoRetryAction(c.result) === 'requery') await requeryRecord(c.result)
+            else await runCase(c, { concurrency })
+          } catch { /* continue */ }
+        },
+      })
     } finally {
       setRunning(false)
       stopRef.current = false
@@ -2569,7 +2583,7 @@ function VideoApiTestTool() {
   const requestStop = () => {
     stopRef.current = true
     for (const id of requeryingRef.current) requeryCancelRef.current.add(id)
-    toastShow('将在当前用例结束后停止')
+    toastShow(concurrency > 1 ? '不再派发新用例，进行中的轮询会立即停止' : '将在当前用例结束后停止')
   }
 
   const selCases = cases.filter(c => c.selected)
@@ -2968,6 +2982,10 @@ function VideoApiTestTool() {
             <input type="checkbox" className="w-4 h-4 cursor-pointer" style={{ accentColor: 'var(--accent)' }} checked={selAll} onChange={e => toggleSelAll(e.target.checked)} />
             全选
           </label>
+          <div className="flex items-center gap-1.5 text-xs select-none" style={{ color: 'var(--t2)' }}>
+            并发
+            <span className="w-24 inline-flex"><CustomSelect value={String(concurrency)} onChange={v => setConcurrency(clampConcurrency(v))} disabled={running} options={[{ value: '1', label: '串行' }, ...[2, 3, 4, 5, 6].map(n => ({ value: String(n), label: `并发 ${n}` }))]} /></span>
+          </div>
           <Btn small variant="primary" disabled={running} onClick={() => runList(cases.slice())}>▶ 全部运行</Btn>
           <Btn small variant="soft" disabled={running} onClick={() => { if (!selCases.length) { toastShow('请先选择用例'); return } runList(selCases.slice()) }}>▶ 运行选中</Btn>
           <Btn small variant="soft" disabled={running} onClick={() => runErrorRetries()}>↻ 重试错误</Btn>
@@ -3054,6 +3072,7 @@ function VideoApiTestTool() {
                 <span>用例 <b style={{ color: 'var(--text)' }}>{videoEsc(detailRec.caseName)}</b></span>
                 <span>模型 <b style={{ color: 'var(--text)' }}>{videoEsc(detailRec.model)}</b></span>
                 <span>渠道 <b style={{ color: 'var(--text)' }}>{videoEsc(detailRec.channelName)}</b></span>
+                {(detailRec.concurrency ?? 1) > 1 && <span>并发 <b style={{ color: 'var(--text)' }}>{detailRec.concurrency}</b></span>}
                 <span>时间 <b style={{ color: 'var(--text)' }}>{videoFmtTime(detailRec.time)}</b></span>
               </div>
               {renderResultBody(detailRec, { defaultOpenReq: true })}

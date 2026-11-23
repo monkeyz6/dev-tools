@@ -314,6 +314,8 @@ export interface VideoRecord {
   probe: VideoProbeMeta | null
   usage: Record<string, number> | null
   durationMs: number
+  /** 这批跑的时候用的并发档；没有就是串行（旧记录都没有） */
+  concurrency?: number
   checks: VideoCheck[]
   pollLog: VideoPollTick[]
   /** 仅「素材登记 · 不传 Name」：实际请求与两次响应，供结构校验。未发请求时不写 */
