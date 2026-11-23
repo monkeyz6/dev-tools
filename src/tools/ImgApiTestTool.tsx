@@ -15,6 +15,9 @@ import { IMG_NANO_TIER_TOKENS, imgInteractionChecks, imgParseInteraction } from 
 import { imgGenerateContentExtraChecks, imgGenerateContentGrounded, imgGenerateContentImageTokens, imgIsThoughtPart } from './img-report/generate-content'
 import { imgCountGifFrames, imgGptImageChecks, imgGptImageFamily, imgGptQualityRejected, imgParseOpenAiEcho, imgPickPriceModel } from './img-report/gpt-image'
 import { IMG_MINIMAX_CASES, IMG_MINIMAX_MODEL, IMG_MINIMAX_PRICE_SEED, IMG_MINIMAX_RATE_TIERS, IMG_MINIMAX_STREAM_TIMEOUT_MS, imgMinimaxChecks, imgMinimaxApplyContextIrTargets, imgMinimaxContextIrChecks, imgMinimaxHasSplit, imgMinimaxPath, imgMinimaxQuote, imgMinimaxRates, imgMinimaxRejectChecks, imgMinimaxRequest, imgMinimaxStreamChecks, imgMinimaxTargets, imgMinimaxUrl, imgParseMinimaxContextIr, imgParseMinimaxEcho, imgParseMinimaxSse } from './img-report/minimax'
+import { IMG_SEEDREAM_ARK_CASES, IMG_SEEDREAM_ARK_ENDPOINT, IMG_SEEDREAM_ARK_SLOW_TIMEOUT_MS, IMG_SEEDREAM_ARK_TIMEOUT_MS, IMG_SEEDREAM_FAMILY_LABEL, imgParseSeedreamArkEcho, imgParseSeedreamArkSse, imgSeedreamArkChecks, imgSeedreamArkErrorChecks, imgSeedreamArkRejectChecks, imgSeedreamArkRequest, imgSeedreamArkTargets, imgSeedreamFamily } from './img-report/seedream-ark'
+import type { ImgSeedreamFamily } from './img-report/seedream-ark'
+import { videoSeedancePath, videoSeedanceUrl } from './video-report/seedance-url'
 import type { ImgGptImageFamily } from './img-report/gpt-image'
 import { imgGroupBatches, imgTrimByBatch } from './img-report/batches'
 import type { ImgBatch } from './img-report/batches'
@@ -242,7 +245,7 @@ async function imgHeldC2paIds(): Promise<Set<string> | null> {
 }
 
 const IMG_PLACEHOLDER_MODEL: Record<ImgApiType, string> = {
-  openai: 'gpt-image-2', grok: 'grok-imagine-image-quality', gemini: 'gemini-3-pro-image', seedream: 'doubao-seedream-5-0-pro', volcanoArk: 'doubao-seedream-5-0-pro', minimax: IMG_MINIMAX_MODEL,
+  openai: 'gpt-image-2', grok: 'grok-imagine-image-quality', gemini: 'gemini-3-pro-image', seedream: 'doubao-seedream-5-0-pro', volcanoArk: 'doubao-seedream-5-0-pro', minimax: IMG_MINIMAX_MODEL, seedreamArk: 'doubao-seedream-5-0-pro-260628',
 }
 
 const ZEROFA_ARK_BASE_URL = 'https://api.fornai.im/ark'
@@ -250,7 +253,7 @@ const ZEROFA_ARK_BASE_URL = 'https://api.fornai.im/ark'
 interface ImgChannel { id: string; name: string; baseUrl: string; apiKeyEnc: string; keyMask: string }
 interface ImgRef { dataUri?: string | null; url?: string; name?: string }
 interface ImgCaseParams { [k: string]: any }
-interface ImgSynthRefs { count: number; mime: 'image/png' | 'image/jpeg' | 'image/webp'; size?: number }
+interface ImgSynthRefs { count: number; mime: 'image/png' | 'image/jpeg' | 'image/webp'; size?: number; alpha?: boolean }
 interface ImgCaseDef { name: string; desc: string; params: ImgCaseParams; needRef?: boolean; prompt?: string; synthRefs?: ImgSynthRefs; expect?: 'unsupported' }
 
 const IMG_TEST_SETS: Record<ImgApiType, ImgCaseDef[]> = {
@@ -311,6 +314,8 @@ const IMG_TEST_SETS: Record<ImgApiType, ImgCaseDef[]> = {
     { name: '原生参考图', desc: 'image 参数原样透传', params: { size: '2048x2048', response_format: 'url', output_format: 'png', watermark: false, seed: -1 }, needRef: true, prompt: '基于输入图生成写实风格头像' },
   ],
   minimax: IMG_MINIMAX_CASES,
+  // seedreamArk 的用例按系列（5.5 / pro / flash / lite）从 IMG_SEEDREAM_ARK_CASES 取，不走这张表
+  seedreamArk: [],
 }
 
 // gemini-nano-banana-2.1 专属：走官方 Interactions，目标是核对「渠道是否与官方一致」，不追求全覆盖。
@@ -404,6 +409,10 @@ interface ImgPlan {
   markupSide?: number
   /** 不随请求发送。发送和预览都按渠道根套一次 /minimax。 */
   minimaxGateway?: boolean
+  /** 不随请求发送。Seedream 官方：发送和预览都用 videoSeedanceUrl/Path 的 /byteplus 前缀规则。 */
+  seedreamArkGateway?: boolean
+  /** 不随请求发送。Seedream 官方这次请求按的系列（识别或选择器）。 */
+  seedreamFamily?: ImgSeedreamFamily
   /** 不随请求发送。缺少鉴权用例不带 Authorization。 */
   omitAuth?: boolean
   /** 不随请求发送。H3-Image-Context-IR 不出图，成功看 revised_prompt。 */
@@ -528,12 +537,12 @@ function imgCheckRatio(str: string | null, w: number, h: number) {
 }
 function imgResolutionTierBase(value: string | null | undefined) {
   const normalized = String(value || '').trim().toUpperCase()
-  return ({ '512': 512, '512PX': 512, '0.5K': 512, '1K': 1024, '2K': 2048, '4K': 4096 } as Record<string, number>)[normalized] || null
+  return ({ '512': 512, '512PX': 512, '0.5K': 512, '1K': 1024, '1.5K': 1536, '2K': 2048, '3K': 3072, '4K': 4096 } as Record<string, number>)[normalized] || null
 }
 function imgResolutionTierLabel(value: string | null | undefined, base: number) {
   const normalized = String(value || '').trim().toUpperCase()
   if (normalized === '512' || normalized === '512PX') return normalized === '512' ? '512' : '512px'
-  if (normalized === '0.5K' || normalized === '1K' || normalized === '2K' || normalized === '4K') return normalized
+  if (normalized === '0.5K' || normalized === '1K' || normalized === '1.5K' || normalized === '2K' || normalized === '3K' || normalized === '4K') return normalized
   return base === 512 ? '0.5K' : `${base / 1024}K`
 }
 function imgCheckResolutionTier(base: number, w: number, h: number) {
@@ -615,13 +624,18 @@ async function imgHistTrim(): Promise<void> {
   const overflow = list.filter(r => !keep.has(r.id))
   if (overflow.length) await historyDbDeleteMany('imgtest', overflow.map(r => r.id))
 }
-function imgLoadUi(): { apiType?: ImgApiType; model?: string; prompt?: string; geminiEndpoint?: ImgGeminiEndpoint } {
+function imgLoadUi(): { apiType?: ImgApiType; model?: string; prompt?: string; geminiEndpoint?: ImgGeminiEndpoint; seedreamFamily?: ImgSeedreamFamily } {
   if (typeof window === 'undefined') return {}
   try {
     const raw = kvGet(IMG_UI_KEY)
     if (raw) { const c = JSON.parse(raw); return c && typeof c === 'object' ? c : {} }
   } catch { /* ignore */ }
   return {}
+}
+
+// imgtest-ui 里存的系列只认四个值，其余按默认 pro
+function imgLoadSeedreamFamily(value: unknown): ImgSeedreamFamily {
+  return value === '5.5' || value === 'pro' || value === 'flash' || value === 'lite' ? value : 'pro'
 }
 
 function imgResolveTierKey(type: ImgApiType, body: any): string {
@@ -636,12 +650,14 @@ function imgResolveTierKey(type: ImgApiType, body: any): string {
     const s = String(body?.response_format?.image_size || body?.generationConfig?.imageConfig?.imageSize || body.imageSize || '1K')
     return s === '512' || s.toLowerCase() === '512px' ? '0.5K' : s
   }
-  if (type === 'seedream' || type === 'volcanoArk') {
+  if (type === 'seedream' || type === 'volcanoArk' || type === 'seedreamArk') {
     const s = String(body.size || '')
     if (/^\d+x\d+$/i.test(s)) {
       const [w, h] = s.toLowerCase().split('x').map(Number)
       return (w * h) <= 2.36e6 ? '1K' : '2K'
     }
+    // 官方协议：size 留空就是 2K 默认
+    if (type === 'seedreamArk' && !s) return '2K'
     return s || '1K'
   }
   return 'default'
@@ -668,7 +684,7 @@ function imgPriceTotals(p: { usd: number; cny: number; count: number; inputUsd?:
   return { usd: p.usd * n + (p.inputUsd || 0) * (p.inputCount || 0), cny: p.cny * n + (p.inputCny || 0) * (p.inputCount || 0) }
 }
 
-function imgBuildPlan(type: ImgApiType, model: string, prompt: string, params: ImgCaseParams, refCount: number, endpoint: ImgGeminiEndpoint = 'interactions'): ImgPlan {
+function imgBuildPlan(type: ImgApiType, model: string, prompt: string, params: ImgCaseParams, refCount: number, endpoint: ImgGeminiEndpoint = 'interactions', seedreamFamily: ImgSeedreamFamily = 'pro'): ImgPlan {
   if (type === 'openai') {
     if (refCount > 0) {
       const fields: Record<string, string> = { model, prompt }
@@ -795,6 +811,20 @@ function imgBuildPlan(type: ImgApiType, model: string, prompt: string, params: I
       ...(req.stream ? { stream: true, timeoutMs: req.timeoutMs } : {}),
     }
   }
+  if (type === 'seedreamArk') {
+    // 系列：模型框能认出用识别结果，认不出用选择器。stream 只在 lite 上按 SSE 读。
+    const family = imgSeedreamFamily(model) ?? seedreamFamily
+    const req = imgSeedreamArkRequest(model, prompt, params, refCount, family)
+    return {
+      kind: 'json', endpoint: IMG_SEEDREAM_ARK_ENDPOINT, method: 'POST',
+      headers: req.noAuth
+        ? { 'Content-Type': 'application/json' }
+        : { Authorization: '{{APIKEY}}', 'Content-Type': 'application/json' },
+      body: req.body, seedreamArkGateway: true, seedreamFamily: family,
+      omitAuth: req.noAuth, timeoutMs: req.timeoutMs,
+      ...(req.stream ? { stream: true } : {}),
+    }
+  }
   const body: any = {
     model, prompt, size: params.size, response_format: params.response_format || 'url',
     output_format: params.output_format || 'png', watermark: !!params.watermark,
@@ -906,9 +936,21 @@ function imgDataUriBytes(dataUri: string): Uint8Array | null {
   }
 }
 
-function imgDeriveTargets(type: ImgApiType, plan: ImgPlan): Record<string, any> {
+function imgDeriveTargets(type: ImgApiType, plan: ImgPlan, params?: ImgCaseParams): Record<string, any> {
   const t: Record<string, any> = {}
   const body = plan.kind === 'json' ? plan.body : (plan.multipart?.fields) || {}
+  if (type === 'seedreamArk') {
+    const family = plan.seedreamFamily ?? imgSeedreamFamily(String(body.model || '')) ?? 'pro'
+    Object.assign(t, imgSeedreamArkTargets(body, family, params))
+    t.seedreamFamily = family
+    t.familyFromPicker = !imgSeedreamFamily(String(body.model || ''))
+    if (!t.strictReject && !t.layerDecomposition) {
+      const s = body.size
+      if (typeof s === 'string' && /^\d+x\d+$/i.test(s)) { const [w, h] = s.toLowerCase().split('x').map(Number); t.wReq = w; t.hReq = h; t.sizeReq = s }
+      else if (s) { t.sizeReq = String(s); imgSetResolutionTierTarget(t, s) }
+      else imgSetResolutionTierTarget(t, '2K')
+    }
+  }
   if (type === 'minimax') {
     Object.assign(t, imgMinimaxTargets(body))
     if (plan.contextIr) imgMinimaxApplyContextIrTargets(t, body, !!plan.contextIrEmpty)
@@ -982,6 +1024,11 @@ function imgDeriveTargets(type: ImgApiType, plan: ImgPlan): Record<string, any> 
   if (body.output_format) t._of = body.output_format
   t._rf = typeof body.response_format === 'string' ? body.response_format : undefined
   t._wm = body.watermark
+  if (type === 'seedreamArk') {
+    // 官方协议没有 n；图层拆分按张核对格式，不用全局 _of
+    delete t.nReq
+    if (t.layerDecomposition) delete t._of
+  }
   return t
 }
 
@@ -996,7 +1043,9 @@ function imgRequestId(headers: Record<string, string>, text: string, httpOk: boo
 }
 
 async function imgExecutePlan(plan: ImgPlan, channel: { baseUrl: string; apiKey: string }, refs: ImgRef[]) {
-  const url = plan.minimaxGateway ? imgMinimaxUrl(channel.baseUrl, plan.endpoint) : channel.baseUrl + plan.endpoint
+  const url = plan.seedreamArkGateway
+    ? videoSeedanceUrl(channel.baseUrl, plan.endpoint)
+    : plan.minimaxGateway ? imgMinimaxUrl(channel.baseUrl, plan.endpoint) : channel.baseUrl + plan.endpoint
   const headers: Record<string, string> = {}
   for (const k in plan.headers) {
     headers[k] = plan.headers[k].replace('{{APIKEY}}', k.toLowerCase() === 'x-goog-api-key' ? channel.apiKey : 'Bearer ' + channel.apiKey)
@@ -1058,6 +1107,8 @@ interface ImgParsedResponse {
   openaiEcho?: ImgOpenAiEcho
   /** MiniMax-H3-Image 的 size / output_format / usage */
   minimaxEcho?: ImgMinimaxEcho
+  /** Seedream 官方的逐项回显与 usage */
+  seedreamArkEcho?: ImgRecord['seedreamArkEcho']
 }
 function imgParseResponse(type: ImgApiType, text: string, headers: Record<string, string>, httpStatus: number, ok: boolean, fmtHint: string | undefined): ImgParsedResponse {
   const out: ImgParsedResponse = { ok, httpStatus, headers, images: [], rawSnippet: text, error: null }
@@ -1103,6 +1154,7 @@ function imgParseResponse(type: ImgApiType, text: string, headers: Record<string
   } else {
     if (type === 'openai') out.openaiEcho = imgParseOpenAiEcho(json)
     if (type === 'minimax') out.minimaxEcho = imgParseMinimaxEcho(json)
+    if (type === 'seedreamArk') out.seedreamArkEcho = imgParseSeedreamArkEcho(json)
     const arr = json.data || []
     // data[] 里没有 url / b64_json 的项（如只有 revised_prompt）不算图
     out.images = []
@@ -1188,12 +1240,23 @@ function imgDrawSynth(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingCo
   ctx.textBaseline = 'middle'
   ctx.fillText(String(index + 1), n / 2, n / 2 + 4)
 }
-async function imgSynthRef(mime: ImgSynthRefs['mime'], index: number, size = IMG_SYNTH_SIZE): Promise<ImgRef> {
+async function imgSynthRef(mime: ImgSynthRefs['mime'], index: number, size = IMG_SYNTH_SIZE, alpha = false): Promise<ImgRef> {
   const canvas = document.createElement('canvas')
   canvas.width = size
   canvas.height = size
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('无法创建画布')
+  if (alpha) {
+    // 只涂一块不透明色 + 白圆，其余保留真实透明像素；必然是 PNG
+    ctx.clearRect(0, 0, size, size)
+    ctx.fillStyle = IMG_SYNTH_COLORS[index % IMG_SYNTH_COLORS.length]
+    ctx.fillRect(0, 0, Math.round(size * 0.6), Math.round(size * 0.6))
+    ctx.fillStyle = '#ffffff'
+    ctx.beginPath()
+    ctx.arc(Math.round(size * 0.3), Math.round(size * 0.3), Math.round(size * 0.18), 0, Math.PI * 2)
+    ctx.fill()
+    return { dataUri: canvas.toDataURL('image/png'), name: `synth-${index + 1}.png` }
+  }
   imgDrawSynth(ctx, index, size)
   let dataUri = canvas.toDataURL(mime)
   if (/^data:([^;,]+)/.exec(dataUri)?.[1] !== mime) {
@@ -1211,19 +1274,23 @@ async function imgSynthRef(mime: ImgSynthRefs['mime'], index: number, size = IMG
 }
 
 // 用例列表由哪一套组成。模型框留空时按占位模型算，与实际发送的模型（planOf）一致。
-function imgCaseSetKey(t: ImgApiType, model: string, endpoint: ImgGeminiEndpoint): string {
+function imgCaseSetKey(t: ImgApiType, model: string, endpoint: ImgGeminiEndpoint, seedreamFamily: ImgSeedreamFamily = 'pro'): string {
   const id = model.trim() || IMG_PLACEHOLDER_MODEL[t]
   if (t === 'gemini' && imgIsNanoBanana21(id)) return 'nano:' + endpoint
   if (t === 'openai') return 'openai:' + (imgGptImageFamily(id) || 'generic')
+  if (t === 'seedreamArk') return 'seedreamArk:' + (imgSeedreamFamily(id) ?? seedreamFamily)
   return t
 }
 
-function imgBuildCases(t: ImgApiType, model = '', endpoint: ImgGeminiEndpoint = 'interactions'): ImgCase[] {
+function imgBuildCases(t: ImgApiType, model = '', endpoint: ImgGeminiEndpoint = 'interactions', seedreamFamily: ImgSeedreamFamily = 'pro'): ImgCase[] {
   const id = model.trim() || IMG_PLACEHOLDER_MODEL[t]
   // nano 2.1 只用专属用例，不再拼通用 gemini 用例。端点决定 12 条还是 8 条。
   // gpt-image 家族是通用 openai 用例 + 本家族追加的几条。
+  // seedreamArk 按系列取整套用例：模型框认不出时用选择器的系列。
   const family = t === 'openai' ? imgGptImageFamily(id) : null
-  const defs = t === 'gemini' && imgIsNanoBanana21(id)
+  const defs = t === 'seedreamArk'
+    ? IMG_SEEDREAM_ARK_CASES[imgSeedreamFamily(id) ?? seedreamFamily]
+    : t === 'gemini' && imgIsNanoBanana21(id)
     ? (endpoint === 'generateContent' ? IMG_NANO_GENERATE_CONTENT_CASES : IMG_NANO_BANANA_CASES)
     : [...(IMG_TEST_SETS[t] || []), ...(family ? IMG_GPT_IMAGE_CASES[family] : [])]
   return defs.map((c, i) => ({
@@ -1246,16 +1313,32 @@ function imgBuildChecks(rec: ImgRecord): ImgCheck[] {
   if (rec.apiType === 'minimax' && t.stream) {
     return imgMinimaxStreamChecks({ status: rec.status, ok: !!rec.ok, images: rec.images || [], echo: rec.minimaxEcho })
   }
+  // Seedream 官方严格拒绝：只对带标记的用例早退，不误伤官方不接的正常用例
+  if (rec.apiType === 'seedreamArk' && t.strictReject) {
+    return imgSeedreamArkRejectChecks({ status: rec.status, ok: !!rec.ok, raw: rec.rawSnippet || '', targets: t })
+  }
   if (imgExpectedRejected(rec)) {
     // 官方没承诺的参数被上游 4xx 明确拒绝：算预期结果
-    return [{ name: t.rejectCheck || '输出格式', target: t.strictReject ? 'HTTP 4xx 拒绝' : '拒绝或按请求出图', actual: `HTTP ${rec.status} 已拒绝`, pass: true }]
+    const rows: ImgCheck[] = [{ name: t.rejectCheck || '输出格式', target: t.strictReject ? 'HTTP 4xx 拒绝' : '拒绝或按请求出图', actual: `HTTP ${rec.status} 已拒绝`, pass: true }]
+    if (rec.apiType === 'seedreamArk') rows.push(...imgSeedreamArkErrorChecks(rec.rawSnippet || ''))
+    return rows
   }
   if (t.strictReject && rec.ok) {
     // 官方声明不支持的参数，渠道却接受并出了图
     return [{ name: t.rejectCheck || '输出格式', target: 'HTTP 4xx 拒绝', actual: `HTTP ${rec.status} 已出图（渠道接受了官方不支持的参数）`, pass: false }]
   }
   c.push({ name: rec.useRef ? '请求成功（参考图透传）' : '请求成功', target: 'HTTP 2xx', actual: 'HTTP ' + (rec.status || 0), pass: !!rec.ok })
-  if (!rec.ok) return c
+  if (!rec.ok) {
+    // Seedream 官方 2xx 但拿不到图（宽松用例回了 SSE / 空 data）：补专项说明行
+    if (rec.apiType === 'seedreamArk' && rec.status >= 200 && rec.status < 300) {
+      c.push(...imgSeedreamArkChecks({
+        status: rec.status, ok: false, targets: t, echo: rec.seedreamArkEcho,
+        images: rec.images, family: t.seedreamFamily || 'pro', familyFromPicker: !!t.familyFromPicker,
+        lenient: rec.expect === 'unsupported', rawSnippet: rec.rawSnippet || '',
+      }))
+    }
+    return c
+  }
   if (t.nReq) c.push({ name: '返回张数 (n)', target: t.nReq, actual: rec.returnedN, pass: rec.returnedN === t.nReq })
   rec.images.forEach((im, i) => {
     const tag = rec.images.length > 1 ? `图${i + 1} ` : ''
@@ -1305,7 +1388,8 @@ function imgBuildChecks(rec: ImgRecord): ImgCheck[] {
       responseFormat: t._rf,
       images: rec.images,
     })
-    if (carrier) c.push(carrier)
+    // Seedream 官方流式允许 url / b64 混出，载体不按 response_format 定
+    if (carrier && !(rec.apiType === 'seedreamArk' && t.stream)) c.push(carrier)
   }
   if (t.interactions) {
     const first = rec.images[0]
@@ -1321,6 +1405,19 @@ function imgBuildChecks(rec: ImgRecord): ImgCheck[] {
   }
   if (rec.apiType === 'minimax') {
     c.push(...imgMinimaxChecks({ targets: t, echo: rec.minimaxEcho, images: rec.images }))
+  }
+  if (rec.apiType === 'seedreamArk' && rec.seedreamArkEcho) {
+    c.push(...imgSeedreamArkChecks({
+      status: rec.status,
+      ok: !!rec.ok,
+      targets: t,
+      echo: rec.seedreamArkEcho,
+      images: rec.images,
+      family: t.seedreamFamily || 'pro',
+      familyFromPicker: !!t.familyFromPicker,
+      lenient: rec.expect === 'unsupported',
+      rawSnippet: rec.rawSnippet || '',
+    }))
   }
   if (t.generateContent || (t.searchReq && !t.interactions)) {
     c.push(...imgGenerateContentExtraChecks({
@@ -1513,6 +1610,7 @@ const ImgChannelsPane = React.memo(function ImgChannelsPane({
           <Btn variant="primary" small={false} onClick={onSave}>保存渠道</Btn>
           <Btn variant="soft" onClick={onClearForm}>清空表单</Btn>
           <span className="text-[11px]" style={{ color: 'var(--t3)' }}>渠道信息保存在本浏览器 IndexedDB 中（apiKey 经 AES-GCM 加密）。</span>
+          <p className="text-[11px] mt-2" style={{ color: 'var(--t3)' }}>火山方舟 Seedream（官方协议）：baseUrl 含 oinone / ainowork 时自动在 /api/v3/images/generations 前补一段 /byteplus（只补一次；根已以 /byteplus 结尾不重复）；官方根 ark.cn-beijing.volces.com / ark.ap-southeast.bytepluses.com 不加前缀。</p>
         </div>
       </Card>
     </div>
@@ -1705,7 +1803,7 @@ const ImgHistoryPane = React.memo(function ImgHistoryPane({
       </div>
       <div className="flex items-center gap-3 flex-wrap mb-3">
         <div className="w-44"><CustomSelect value={fChannel} onChange={onFChannel} options={[{ value: '', label: '全部渠道' }, ...channels.map(c => ({ value: c.name, label: c.name }))]} /></div>
-        <div className="w-36"><CustomSelect value={fApiType} onChange={onFApiType} options={[{ value: '', label: '全部接口' }, { value: 'openai', label: 'OpenAI' }, { value: 'grok', label: 'Grok' }, { value: 'gemini', label: 'Gemini' }, { value: 'seedream', label: 'Seedream' }, { value: 'minimax', label: 'MiniMax' }]} /></div>
+        <div className="w-36"><CustomSelect value={fApiType} onChange={onFApiType} options={[{ value: '', label: '全部接口' }, { value: 'openai', label: 'OpenAI' }, { value: 'grok', label: 'Grok' }, { value: 'gemini', label: 'Gemini' }, { value: 'seedream', label: 'Seedream' }, { value: 'seedreamArk', label: 'Seedream 官方' }, { value: 'minimax', label: 'MiniMax' }]} /></div>
         <div className="w-48"><CustomSelect value={fModel} onChange={onFModel} options={[{ value: '', label: '全部模型' }, ...histModels.map(m => ({ value: m, label: m }))]} /></div>
         <div className="w-36"><CustomSelect value={fResult} onChange={onFResult} options={[{ value: '', label: '全部结果' }, { value: 'pass', label: '✓ 通过' }, { value: 'fail', label: '✕ 未通过' }, { value: 'error', label: '! 请求失败' }]} /></div>
       </div>
@@ -1762,6 +1860,9 @@ function ImgApiTestTool() {
   const [model, setModel] = useState(ui0.model ?? '')
   const modelRef = useRef(ui0.model ?? '')
   const [geminiEndpoint, setGeminiEndpoint] = useState<ImgGeminiEndpoint>(() => imgNanoEndpoint(ui0.geminiEndpoint))
+  // Seedream 官方：模型框认不出系列时的手动选择
+  const [seedreamFamily, setSeedreamFamily] = useState<ImgSeedreamFamily>(() => imgLoadSeedreamFamily(ui0.seedreamFamily))
+  const seedreamFamilyRef = useRef<ImgSeedreamFamily>(imgLoadSeedreamFamily(ui0.seedreamFamily))
   const [prompt, setPrompt] = useState(ui0.prompt ?? '一只在月球上喝咖啡的猫，电影质感')
   const [refImages, setRefImages] = useState<ImgRef[]>([])
   const [prices, setPrices] = useState<ImgPrice[]>(() => imgLoadPrices())
@@ -1774,7 +1875,7 @@ function ImgApiTestTool() {
   const [editingChId, setEditingChId] = useState<string | null>(null)
   const [priceForm, setPriceForm] = useState({ model: '', tier: '', usd: '', note: '' })
 
-  const [cases, setCases] = useState<ImgCase[]>(() => imgBuildCases(ui0.apiType ?? 'openai', ui0.model ?? '', imgNanoEndpoint(ui0.geminiEndpoint)))
+  const [cases, setCases] = useState<ImgCase[]>(() => imgBuildCases(ui0.apiType ?? 'openai', ui0.model ?? '', imgNanoEndpoint(ui0.geminiEndpoint), imgLoadSeedreamFamily(ui0.seedreamFamily)))
   const [selAll, setSelAll] = useState(true)
   const [running, setRunning] = useState(false)
   // 单条「运行此用例 / 逐个」不经 runList、不设 running，用例自身的 running 状态也算
@@ -1812,6 +1913,7 @@ function ImgApiTestTool() {
   useEffect(() => { historyRef.current = history }, [history])
   useEffect(() => { rateRef.current = parseFloat(rateStr) || IMG_DEFAULT_RATE }, [rateStr])
   useEffect(() => { c2paOnRef.current = c2paOn }, [c2paOn])
+  useEffect(() => { seedreamFamilyRef.current = seedreamFamily }, [seedreamFamily])
 
   useEffect(() => { try { kvSet(IMG_CH_KEY, JSON.stringify(channels)) } catch { /* ignore */ } }, [channels])
   useEffect(() => {
@@ -1849,7 +1951,7 @@ function ImgApiTestTool() {
     })()
     return () => { cancelled = true }
   }, [])
-  useDebouncedPersist(() => { try { kvSet(IMG_UI_KEY, JSON.stringify({ apiType, model, prompt, geminiEndpoint })) } catch { /* ignore */ } }, [apiType, model, prompt, geminiEndpoint])
+  useDebouncedPersist(() => { try { kvSet(IMG_UI_KEY, JSON.stringify({ apiType, model, prompt, geminiEndpoint, seedreamFamily })) } catch { /* ignore */ } }, [apiType, model, prompt, geminiEndpoint, seedreamFamily])
   useEffect(() => {
     setCases(cs => cs.map(c => c.editedPreview == null ? { ...c, plan: null } : c))
   }, [apiType, model, prompt])
@@ -1884,7 +1986,7 @@ function ImgApiTestTool() {
   // 避免每敲一个字符就弹 confirm 拦住输入。
   const commitModel = (next: string) => {
     const prev = modelRef.current
-    const crossing = imgCaseSetKey(apiType, prev, geminiEndpoint) !== imgCaseSetKey(apiType, next, geminiEndpoint)
+    const crossing = imgCaseSetKey(apiType, prev, geminiEndpoint, seedreamFamily) !== imgCaseSetKey(apiType, next, geminiEndpoint, seedreamFamily)
     if (crossing) {
       // 有结果、取消过勾选、改过请求预览，重建都会丢掉
       const dirty = casesRef.current.some(c => c.result || !c.selected || c.editedPreview != null)
@@ -1892,7 +1994,7 @@ function ImgApiTestTool() {
         setModel(prev)
         return
       }
-      setCases(imgBuildCases(apiType, next, geminiEndpoint))
+      setCases(imgBuildCases(apiType, next, geminiEndpoint, seedreamFamily))
       setSelAll(true)
       setCurrentRunId(null)
       setRestoredFrom(null)
@@ -1913,17 +2015,29 @@ function ImgApiTestTool() {
     setRestoredFrom(null)
   }
 
+  const switchSeedreamFamily = (next: ImgSeedreamFamily) => {
+    if (next === seedreamFamily) return
+    if (running) { toastShow('测试进行中，请先停止'); return }
+    const dirty = casesRef.current.some(c => c.result || !c.selected || c.editedPreview != null)
+    if (dirty && !window.confirm('切换系列会更换用例列表，当前结果、勾选和编辑过的请求会被重置，确定吗？')) return
+    setSeedreamFamily(next)
+    setCases(imgBuildCases('seedreamArk', modelRef.current, geminiEndpoint, next))
+    setSelAll(true)
+    setCurrentRunId(null)
+    setRestoredFrom(null)
+  }
+
   const switchApiType = (t: ImgApiType) => {
     setApiType(t)
     modelRef.current = model
-    setCases(imgBuildCases(t, model, geminiEndpoint))
+    setCases(imgBuildCases(t, model, geminiEndpoint, seedreamFamily))
     setSelAll(true)
     // 用例集整套换掉，之前那一批到此为止，下次运行开新批
     setCurrentRunId(null)
     setRestoredFrom(null)
   }
 
-  const planOf = (c: ImgCase): ImgPlan => c.plan ?? imgBuildPlan(apiType, model.trim() || IMG_PLACEHOLDER_MODEL[apiType], c.prompt ?? prompt, c.params, imgRefCountFor(c, refImages.length), geminiEndpoint)
+  const planOf = (c: ImgCase): ImgPlan => c.plan ?? imgBuildPlan(apiType, model.trim() || IMG_PLACEHOLDER_MODEL[apiType], c.prompt ?? prompt, c.params, imgRefCountFor(c, refImages.length), geminiEndpoint, seedreamFamily)
   const bodyOf = (plan: ImgPlan) => plan.kind === 'json' ? plan.body : (plan.multipart?.fields) || {}
 
   const saveChannel = useCallback(async () => {
@@ -2065,7 +2179,7 @@ function ImgApiTestTool() {
       try {
         const made: ImgRef[] = []
         const side = c.synthRefs.size || IMG_SYNTH_SIZE
-        for (let i = 0; i < c.synthRefs.count; i++) made.push(await imgSynthRef(c.synthRefs.mime, i, side))
+        for (let i = 0; i < c.synthRefs.count; i++) made.push(await imgSynthRef(c.synthRefs.mime, i, side, !!c.synthRefs.alpha))
         refs = made
       } catch (e: any) {
         if (e instanceof ImgSynthUnsupportedError) {
@@ -2094,7 +2208,7 @@ function ImgApiTestTool() {
     setCases([...casesRef.current])
 
     const usePrompt = c.prompt || prompt
-    let plan = imgBuildPlan(apiType, m, usePrompt, c.params, imgRefCountFor(c, refs.length), geminiEndpoint)
+    let plan = imgBuildPlan(apiType, m, usePrompt, c.params, imgRefCountFor(c, refs.length), geminiEndpoint, seedreamFamilyRef.current)
     c.plan = plan
     if (c.editedPreview != null) {
       try { plan = imgParseEditedPreview(plan, c.editedPreview) }
@@ -2127,14 +2241,21 @@ function ImgApiTestTool() {
         return
       }
     }
-    if (plan.kind === 'json' && plan.body?.stream === true) {
+    if (apiType === 'seedreamArk') {
+      // Seedream 官方：只有 lite 的 stream 按 SSE 读。预览里加回 stream 要走流式，删掉就退回普通 JSON
+      if (plan.stream && plan.body?.stream !== true) { plan.stream = false; plan.timeoutMs = IMG_SEEDREAM_ARK_TIMEOUT_MS }
+      else if (!plan.stream && plan.body?.stream === true && plan.seedreamFamily === 'lite') {
+        plan.stream = true
+        plan.timeoutMs = IMG_SEEDREAM_ARK_SLOW_TIMEOUT_MS
+      }
+    } else if (plan.kind === 'json' && plan.body?.stream === true) {
       plan.stream = true
       plan.timeoutMs = Math.max(plan.timeoutMs || 0, IMG_MINIMAX_STREAM_TIMEOUT_MS)
     } else if (plan.stream) {
       plan.stream = false
       if (!plan.contextIr) plan.timeoutMs = undefined
     }
-    const targets = imgDeriveTargets(apiType, plan)
+    const targets = imgDeriveTargets(apiType, plan, c.params)
     const planBody = bodyOf(plan)
     const priceHit = imgLookupPrice(m, apiType, planBody, prices)
     const priceCount = imgPlanOutputs(plan)
@@ -2185,7 +2306,19 @@ function ImgApiTestTool() {
       rec.reqId = imgRequestId(exec.headers, exec.text, exec.resp.ok)
       const fmtHint = plan.kind === 'json' ? plan.body?.output_format : plan.multipart?.fields?.output_format
       const parsed = imgParseResponse(apiType, exec.text, exec.headers, exec.httpStatus, exec.resp.ok, fmtHint)
-      if (plan.stream && exec.resp.ok) {
+      if (plan.stream && exec.resp.ok && apiType === 'seedreamArk') {
+        const sse = imgParseSeedreamArkSse(exec.text)
+        parsed.seedreamArkEcho = sse.echo
+        parsed.images = sse.images.map(im => ({
+          url: im.url,
+          dataUri: im.b64 ? `data:image/png;base64,${im.b64}` : null,
+          mimeType: null,
+          carrier: im.url ? 'http-url' as const : 'b64_json' as const,
+        }))
+        parsed.ok = sse.images.length > 0
+        parsed.error = parsed.ok ? null : '流式响应里没有 partial_succeeded 图片'
+        parsed.rawSnippet = exec.text
+      } else if (plan.stream && exec.resp.ok) {
         const sse = imgParseMinimaxSse(exec.text)
         parsed.minimaxEcho = sse.echo
         parsed.images = sse.images.map(im => ({ url: im.url, dataUri: null, mimeType: null, carrier: 'url' as const }))
@@ -2210,6 +2343,7 @@ function ImgApiTestTool() {
       if (parsed.generateContent) rec.generateContent = parsed.generateContent
       if (parsed.openaiEcho) rec.openaiEcho = parsed.openaiEcho
       if (parsed.minimaxEcho) rec.minimaxEcho = parsed.minimaxEcho
+      if (parsed.seedreamArkEcho) rec.seedreamArkEcho = parsed.seedreamArkEcho
       rec.ok = parsed.ok
       rec.error = parsed.error
       const shownResponse = imgResponseForDisplay(parsed.rawSnippet)
@@ -2220,7 +2354,8 @@ function ImgApiTestTool() {
         for (const im of parsed.images) {
           let dataUri = im.dataUri
           let dim = !dataUri && im.url ? await imgProbeImage(im.url) : { w: 0, h: 0 }
-          if ((!dim.w || !dim.h) && !dataUri && im.url) dataUri = await imgUrlToDataURI(im.url)
+          // Seedream 官方的字节格式 / 透明像素校验需要图内容，探针读到尺寸也把图拉下来；失败就按回退走
+          if (!dataUri && im.url && (!dim.w || !dim.h || apiType === 'seedreamArk')) dataUri = await imgUrlToDataURI(im.url)
           let thumb: string | null = null
           let alphaRatio: number | undefined
           if (dataUri) {
@@ -2634,7 +2769,7 @@ function ImgApiTestTool() {
                 </div>
               </div>
               <div className="text-[11px] font-mono mb-1.5" style={{ color: 'var(--t3)' }}>
-                {plan.method} {plan.minimaxGateway ? imgMinimaxPath(activeChannel?.baseUrl || '', plan.endpoint) : plan.endpoint}{plan.kind === 'multipart' ? '  · multipart/form-data' : ''}
+                {plan.method} {plan.seedreamArkGateway ? videoSeedancePath(activeChannel?.baseUrl || '', plan.endpoint) : plan.minimaxGateway ? imgMinimaxPath(activeChannel?.baseUrl || '', plan.endpoint) : plan.endpoint}{plan.kind === 'multipart' ? '  · multipart/form-data' : ''}
               </div>
               <CustomTextarea value={preview} mono rows={Math.min(16, preview.split('\n').length + 1)}
                 onChange={v => { c.editedPreview = v; setCases([...cases]) }} />
@@ -2681,7 +2816,12 @@ function ImgApiTestTool() {
     const latestNano = [...batch.records].filter(r => imgIsNanoBanana21(r.model)).sort((a, b) => b.time - a.time)[0]
     const nextEndpoint = latestNano ? imgRecordGeminiEndpoint(latestNano)! : geminiEndpoint
     const nanoEnds = new Set(batch.records.map(r => imgRecordGeminiEndpoint(r)).filter((x): x is ImgGeminiEndpoint => !!x))
-    const nextCases = imgBuildCases(batch.apiType, nextModel, nextEndpoint)
+    // seedreamArk 批次里记了当时用的系列；模型框认不出的按它还原选择器
+    const savedFamily = batch.apiType === 'seedreamArk'
+      ? batch.records.map(r => r.targets?.seedreamFamily).find((f): f is ImgSeedreamFamily => f === '5.5' || f === 'pro' || f === 'flash' || f === 'lite') ?? null
+      : null
+    const nextFamily = savedFamily ?? seedreamFamily
+    const nextCases = imgBuildCases(batch.apiType, nextModel, nextEndpoint, nextFamily)
     const byName = new Map<string, ImgRecord>()
     // 同名用例取这批里最新的那条
     for (const r of [...batch.records].sort((a, b) => a.time - b.time)) byName.set(r.caseName, r)
@@ -2697,6 +2837,7 @@ function ImgApiTestTool() {
 
     setApiType(batch.apiType)
     if (latestNano) setGeminiEndpoint(nextEndpoint)
+    if (savedFamily) setSeedreamFamily(savedFamily)
     setCases(nextCases)
     casesRef.current = nextCases
     setSelAll(true)
@@ -2720,6 +2861,7 @@ function ImgApiTestTool() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  const arkDetected = imgSeedreamFamily(model.trim() || IMG_PLACEHOLDER_MODEL.seedreamArk)
   const leftPanel = (
     <div className="w-[340px] flex-shrink-0 overflow-y-auto p-5 flex flex-col gap-4">
       <Card>
@@ -2737,12 +2879,28 @@ function ImgApiTestTool() {
               { value: 'grok', label: 'xAI Grok Imagine' },
               { value: 'gemini', label: 'Gemini generateContent' },
               { value: 'seedream', label: '字节 Seedream' },
+              { value: 'seedreamArk', label: '火山方舟 Seedream（官方协议）' },
               { value: 'minimax', label: 'MiniMax H3 Image' },
             ]} />
           </div>
           <div>
             <Label className="block mb-1.5">模型编码（自由输入）</Label>
             <CustomInput value={model} onChange={setModel} onBlur={() => commitModel(model)} placeholder={IMG_PLACEHOLDER_MODEL[apiType]} />
+            {apiType === 'seedreamArk' && (
+              <div className="mt-2">
+                {!arkDetected && (
+                  <SegmentedControl className="w-full" columns={2} value={seedreamFamily} onChange={v => switchSeedreamFamily(v as ImgSeedreamFamily)} options={[
+                    { value: '5.5', label: '5.5' },
+                    { value: 'pro', label: '5.0 pro' },
+                    { value: 'flash', label: '5.0 flash' },
+                    { value: 'lite', label: '5.0 lite' },
+                  ]} />
+                )}
+                <p className="text-[11px] mt-1.5" style={{ color: 'var(--t3)' }}>
+                  {`POST ${videoSeedancePath(activeChannel?.baseUrl || '', IMG_SEEDREAM_ARK_ENDPOINT)} · 系列：${IMG_SEEDREAM_FAMILY_LABEL[arkDetected ?? seedreamFamily]}${arkDetected ? '' : '（模型框未识别，按选择器）'}`}
+                </p>
+              </div>
+            )}
             {apiType === 'gemini' && imgIsNanoBanana21(model) && (
               <div className="mt-2">
                 <SegmentedControl className="w-full" value={geminiEndpoint} onChange={v => switchGeminiEndpoint(v as ImgGeminiEndpoint)} options={[

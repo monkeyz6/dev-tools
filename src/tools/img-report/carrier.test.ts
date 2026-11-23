@@ -52,6 +52,10 @@ describe('imgExpectedCarrier', () => {
     assert.equal(imgExpectedCarrier('minimax', 'MiniMax-H3-Image', 'b64_json'), 'b64_json')
     assert.equal(imgExpectedCarrier('seedream', 'doubao-seedream-5-0-pro', undefined), 'http-url')
     assert.equal(imgExpectedCarrier('volcanoArk', 'doubao-seedream-5-0-pro', 'b64_json'), 'b64_json')
+    assert.equal(imgExpectedCarrier('seedreamArk', 'doubao-seedream-5-0-pro-260628', undefined), 'http-url')
+    assert.equal(imgExpectedCarrier('seedreamArk', 'doubao-seedream-5-0-pro-260628', 'url'), 'http-url')
+    assert.equal(imgExpectedCarrier('seedreamArk', 'doubao-seedream-5-0-pro-260628', 'b64_json'), 'b64_json')
+    assert.equal(imgExpectedCarrier('seedreamArk', 'doubao-seedream-5-0-pro-260628', 'weird'), null)
   })
 })
 
@@ -161,6 +165,15 @@ describe('imgCarrierCheck', () => {
     assert.equal(imgCarrierCheck({
       apiType: 'minimax', model: 'MiniMax-H3-Image', responseFormat: 'b64_json', images: [image('b64_prefixed')],
     })?.pass, false)
+    assert.equal(imgCarrierCheck({
+      apiType: 'seedreamArk', model: 'doubao-seedream-5-0-pro-260628', responseFormat: 'b64_json', images: [image('b64_prefixed')],
+    })?.pass, false)
+    assert.equal(imgCarrierCheck({
+      apiType: 'seedreamArk', model: 'doubao-seedream-5-0-pro-260628', responseFormat: 'b64_json', images: [image('b64_json')],
+    })?.pass, true)
+    assert.equal(imgCarrierCheck({
+      apiType: 'seedreamArk', model: 'doubao-seedream-5-0-pro-260628', images: [image('http-url', 'https://cdn.example/a.png')],
+    })?.pass, true)
     assert.equal(imgCarrierCheck({
       apiType: 'grok', model: 'grok-imagine-image', responseFormat: 'url', images: [image('http-url', 'https://imgen.x.ai/a.png')],
     })?.pass, true)

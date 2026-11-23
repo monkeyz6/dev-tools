@@ -5,6 +5,7 @@
 import type { ImgApiType, ImgCheck, ImgRecord } from './types'
 import { IMG_API_LABEL } from './types'
 import { imgMinimaxRejectMatched } from './minimax'
+import { imgSeedreamArkRejectMatched } from './seedream-ark'
 
 export type ImgSupportLevel = 'ok' | 'partial' | 'fail'
 
@@ -29,7 +30,11 @@ export function imgClassify(r: ImgRecord): 'pass' | 'fail' | 'error' {
   // 余额不足不是参数被拒，也不进「未通过」；和 401 一样记请求异常。
   if (r.apiType === 'minimax' && !r.ok && r.status === 402 && r.targets?.expectedHttp !== 402) return 'error'
   // 拒绝已经发生，但错误体和官方不一致时记未通过，不再直接算通过。
-  if (imgMinimaxRejectMatched(r.status, r.ok, r.targets) || imgExpectedRejected(r)) {
+  if (imgMinimaxRejectMatched(r.status, r.ok, r.targets) || (r.apiType === 'seedreamArk' && imgSeedreamArkRejectMatched(r.status, r.ok, r.targets)) || imgExpectedRejected(r)) {
+    return checksDontFail(r.checks) ? 'pass' : 'fail'
+  }
+  // Seedream 官方：HTTP 2xx 但拿不到图（如宽松用例回了 SSE 流）记未通过，不算请求异常。
+  if (r.apiType === 'seedreamArk' && !r.ok && r.status >= 200 && r.status < 300) {
     return checksDontFail(r.checks) ? 'pass' : 'fail'
   }
   // Context-IR 空提示词若 2xx 返回了文本、没有图，ok 仍是 false。这是渠道接受了官方会拒绝的请求，记未通过。
@@ -40,7 +45,7 @@ export function imgClassify(r: ImgRecord): 'pass' | 'fail' | 'error' {
 }
 
 /** 校验项 → 能力。多图记录里校验项名带「图N 」前缀，先剥掉再归类 */
-const IMG_CAPABILITY_ORDER = ['request', 'size', 'tier', 'ratio', 'n', 'quality', 'complexity', 'outputFormat', 'gifFrames', 'background', 'responseFormat', 'echo', 'usage', 'structure', 'tokens', 'fingerprint', 'search', 'multiTurn', 'errorBody'] as const
+const IMG_CAPABILITY_ORDER = ['request', 'size', 'tier', 'ratio', 'n', 'quality', 'complexity', 'outputFormat', 'gifFrames', 'background', 'responseFormat', 'echo', 'usage', 'structure', 'tokens', 'fingerprint', 'search', 'multiTurn', 'layers', 'sequential', 'stream', 'errorBody'] as const
 const IMG_CAPABILITY_LABEL: Record<string, string> = {
   request: '接口连通',
   size: '精确像素尺寸',
@@ -60,6 +65,9 @@ const IMG_CAPABILITY_LABEL: Record<string, string> = {
   fingerprint: '模型指纹（2.1 / 3.1 Flash Image）',
   search: '联网搜索 google_search',
   multiTurn: '多轮编辑 previous_interaction_id',
+  layers: '图层拆分 layer_decomposition',
+  sequential: '组图 sequential_image_generation',
+  stream: '流式输出 stream',
   errorBody: '错误体',
 }
 
@@ -76,16 +84,25 @@ function imgCapabilityKey(rawName: string): string | null {
   if (name === 'complexity 回显') return 'complexity'
   if (name === '透明背景') return 'background'
   if (name.startsWith('参数回显')) return 'echo'
-  if (name === '用量字段') return 'usage'
+  if (name === 'size') return 'size'
+  if (name === 'output_format') return 'outputFormat'
+  if (name === 'background') return 'background'
+  if (name === 'layer_decomposition') return 'layers'
+  if (name === 'sequential_image_generation') return 'sequential'
+  if (name === 'stream') return 'stream'
+  if (name.startsWith('图层拆分')) return 'layers'
+  if (name.startsWith('组图')) return 'sequential'
+  if (name.startsWith('流式输出')) return 'stream'
+  if (name.startsWith('用量字段')) return 'usage'
   if (name === '输出格式') return 'outputFormat'
   if (name === 'GIF 帧数') return 'gifFrames'
   if (name === 'response_format' || name === '返回载体') return 'responseFormat'
-  if (name === '响应结构' || name === '模型回显') return 'structure'
+  if (name === '响应结构' || name.startsWith('模型回显')) return 'structure'
   if (name === '图片输出 token') return 'tokens'
   if (name === '模型指纹') return 'fingerprint'
   if (name === '联网搜索') return 'search'
   if (name === '多轮编辑') return 'multiTurn'
-  if (name === '错误结构' || name === '错误.type' || name === '错误.message' || name === '错误.http_code' || name === '错误.request_id') return 'errorBody'
+  if (name === '错误结构' || name === '错误.type' || name === '错误.message' || name === '错误.http_code' || name === '错误.request_id' || name.startsWith('错误体') || name === 'stream 应被忽略：官方返回 JSON') return 'errorBody'
   return null
 }
 
@@ -154,7 +171,7 @@ function imgTruncate(s: string, max = 140): string {
 /** 请求本身没成功时，网关返回的错误文本比「请求成功：请求 HTTP 2xx → 实际 HTTP 400」有用得多。
  * 预期拒绝已经成立时，问题列改看没过的校验项，避免用 error.message 盖住错误体不符。 */
 function imgIssueText(r: ImgRecord, firstFail: ImgCheck | null): string | null {
-  const rejectionExpected = imgMinimaxRejectMatched(r.status, r.ok, r.targets) || imgExpectedRejected(r)
+  const rejectionExpected = imgMinimaxRejectMatched(r.status, r.ok, r.targets) || (r.apiType === 'seedreamArk' && imgSeedreamArkRejectMatched(r.status, r.ok, r.targets)) || imgExpectedRejected(r)
   if (rejectionExpected && firstFail) return imgTruncate(imgCheckSummaryText(firstFail))
   if (!r.ok) return imgTruncate(r.error || (firstFail ? imgCheckSummaryText(firstFail) : `HTTP ${r.status || 0}`))
   return firstFail ? imgTruncate(imgCheckSummaryText(firstFail)) : null

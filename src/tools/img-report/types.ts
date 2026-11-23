@@ -2,10 +2,10 @@
 // 单独成文件是为了让 summary.ts / ImgReportView.tsx 复用这些类型而不反向 import
 // ImgApiTestTool.tsx（工具文件要 import 这两个模块的值，反向引用会成环）。
 
-export type ImgApiType = 'openai' | 'grok' | 'gemini' | 'seedream' | 'volcanoArk' | 'minimax'
+export type ImgApiType = 'openai' | 'grok' | 'gemini' | 'seedream' | 'volcanoArk' | 'minimax' | 'seedreamArk'
 
 export const IMG_API_LABEL: Record<ImgApiType, string> = {
-  openai: 'OpenAI', grok: 'Grok', gemini: 'Gemini', seedream: 'Seedream', volcanoArk: 'ZeroFA /ark', minimax: 'MiniMax',
+  openai: 'OpenAI', grok: 'Grok', gemini: 'Gemini', seedream: 'Seedream', volcanoArk: 'ZeroFA /ark', minimax: 'MiniMax', seedreamArk: 'Seedream 官方',
 }
 
 /** 成图落在哪个字段。历史会丢掉 dataUri，所以解析时就把这一档记在图片上。 */
@@ -115,6 +115,44 @@ export interface ImgMinimaxEcho {
   requestId?: string | null
 }
 
+/** Seedream 官方（/api/v3/images/generations）响应里每张图的回显。顺序与解析出的图片对齐。 */
+export interface ImgSeedreamArkEchoItem {
+  size: string | null
+  outputFormat: string | null
+  background: string | null
+  zIndex: number | null
+  /** bounding_box.absolute；不是 4 个整数的数组时为 null */
+  bboxAbsolute: number[] | null
+  /** bounding_box.normalized；同上 */
+  bboxNormalized: number[] | null
+  /** 该项带 text_recognition 字段（5.5 图层拆分） */
+  textRecognition: boolean
+}
+
+export interface ImgSeedreamArkUsage {
+  generatedImages: number | null
+  inputImages: number | null
+  outputTokens: number | null
+  totalTokens: number | null
+}
+
+export interface ImgSeedreamArkErrorItem {
+  code: string | null
+  message: string | null
+}
+
+/** Seedream 官方接口的响应回显：JSON 响应与 lite 的 SSE 归一成同一份。旧记录没有。 */
+export interface ImgSeedreamArkEcho {
+  created: number | null
+  model: string | null
+  safetyIdentifier: string | null
+  /** 与 images 对齐的逐项回显（data[] 里带 error 的项不进这里） */
+  items: ImgSeedreamArkEchoItem[]
+  /** data[] 里带 error 的项，以及 SSE 的 partial_failed / 顶层 error */
+  errors: ImgSeedreamArkErrorItem[]
+  usage: ImgSeedreamArkUsage | null
+}
+
 /** OpenAI images 响应顶层的参数回显与用量。字段缺失为 null。 */
 export interface ImgOpenAiEcho {
   quality: string | null
@@ -170,6 +208,8 @@ export interface ImgRecord {
   openaiEcho?: ImgOpenAiEcho
   /** MiniMax-H3-Image 的 size / output_format / usage。旧记录没有。 */
   minimaxEcho?: ImgMinimaxEcho
+  /** Seedream 官方接口的逐项回显与 usage。旧记录没有，seedreamArk 专项校验整段跳过。 */
+  seedreamArkEcho?: ImgSeedreamArkEcho
 }
 
 export function imgFmtTime(ts: number) {

@@ -478,11 +478,11 @@ export function Toggle({ value, onChange, label }: { value: boolean; onChange: (
 }
 
 // Segmented control (replaces inline button groups)
-export function SegmentedControl({ value, options, onChange, className = '' }: {
-  value: string; options: { value: string; label: string; icon?: React.ReactNode }[]; onChange: (v: string) => void; className?: string
+export function SegmentedControl({ value, options, onChange, className = '', columns }: {
+  value: string; options: { value: string; label: string; icon?: React.ReactNode }[]; onChange: (v: string) => void; className?: string; columns?: number
 }) {
   return (
-    <div className={`segmented-control inline-flex rounded-xl p-1 gap-1 ${className}`} style={{ background: 'var(--s2)', border: '1px solid var(--border)' }}>
+    <div className={`segmented-control ${columns ? 'grid' : 'inline-flex'} rounded-xl p-1 gap-1 ${className}`} style={{ background: 'var(--s2)', border: '1px solid var(--border)', ...(columns ? { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` } : {}) }}>
       {options.map(o => {
         const active = value === o.value
         return (
