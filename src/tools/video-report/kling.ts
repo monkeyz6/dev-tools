@@ -14,7 +14,21 @@ const KLING_RATIO_TOL = 0.05
 const KLING_RESOLUTION_TOL = 0.15
 
 /** 精确 Flash 才标预期不支持。别的字符串按 4.0 正向计分。 */
-const KLING_FLASH_UNSUPPORTED = new Set(['kling:t2v-1080p', 'kling:i2v-frames', 'kling:t2v-21s'])
+const KLING_FLASH_UNSUPPORTED = new Set(['kling:t2v-1080p', 'kling:i2v-frames', 'kling:t2v-21s', 'kling:t2v-4k'])
+
+/** 精确 Flash 隐藏整套音色相关用例与视频主体的全能参考（contents 没有 voice 类型）。「清理 · 删除音色」保留：视频主体在 Flash 下也会顺带建音色。 */
+const KLING_FLASH_HIDDEN = new Set([
+  'kling:voice-create', 'kling:voice-list', 'kling:voice-presets',
+  'kling:element-image-voice',
+  'kling:omni-element-voice', 'kling:omni-element-video', 'kling:omni-voice', 'kling:omni-preset-voice',
+  'kling:reject-voice-both', 'kling:reject-voice-none', 'kling:reject-voice-4.0-video', 'kling:reject-voice-name',
+  'kling:reject-omni-original-voice',
+])
+
+/** 精确 Flash 隐藏的用例：切换期间单跑也要挡住，不只是列表里看不见。 */
+export function klingFlashHides(caseId: string): boolean {
+  return KLING_FLASH_HIDDEN.has(caseId)
+}
 
 /** 创建时的占位。真正发出前换成每次不同的 id，避免预览每次渲染都变，也避免单用户下撞车。 */
 export const KLING_EXTERNAL_TASK_PLACEHOLDER = '{{external_task_id}}'
@@ -96,14 +110,54 @@ export function klingExpect(def: VideoCaseDef, model: string): VideoExpect {
 }
 
 export function klingCapabilityHint(model: string, caseId?: string): string {
-  if (!klingIsFlash(model)) return '720p / 1080p · 3–30s'
-  if (caseId === 'kling:t2v-1080p') return '仅 720p'
+  if (!klingIsFlash(model)) return '720p / 1080p / 4k · 3–30s'
+  if (caseId === 'kling:t2v-1080p' || caseId === 'kling:t2v-4k') return '仅 720p'
   if (caseId === 'kling:i2v-frames') return '图生只要首帧'
   if (caseId === 'kling:t2v-21s') return '时长 3–20s'
   return '仅 720p · 仅首帧 · 时长 3–20s'
 }
 
 export const KLING_CASE_DEFS: VideoCaseDef[] = [
+  {
+    id: 'kling:voice-create', name: '音色 · 创建（voice_url）', kind: 'kling-voice-create', expect: 'success',
+    desc: 'POST /v1/general/custom-voices。voice_name 每次运行 vt-vc-<6位>，voice_url 取左栏音色音频，带 external_task_id。创建后轮询单查直到 succeed，核对 voice_id / voice_name / trial_url / owned_by，再用 external_task_id 复查 task_id 与 voice_id。Flash 隐藏',
+    params: {},
+  },
+  {
+    id: 'kling:voice-list', name: '音色 · 自定义列表', kind: 'kling-voice-list', expect: 'success',
+    desc: 'GET /v1/general/custom-voices?pageNum=1&pageSize=100。code=0、data 是数组且包含本轮创建的 task_id；本页满了却没找到只记提示，本轮没建过只核结构。Flash 隐藏',
+    params: {},
+  },
+  {
+    id: 'kling:voice-presets', name: '音色 · 官方列表', kind: 'kling-voice-presets', expect: 'success',
+    desc: 'GET /v1/general/presets-voices?pageNum=1&pageSize=30。code=0、非空、至少一条有 id 且 owned_by=kling。第一个官方 voice_id 留给「全能参考 · 官方音色」。Flash 隐藏',
+    params: {},
+  },
+  {
+    id: 'kling:element-image', name: '主体 · 多图（小猪）', kind: 'kling-element-create', expect: 'success',
+    desc: 'POST /v1/general/advanced-custom-elements。reference_type=image_refer，frontal_image + refer_images 取左栏主体正面 / 侧面 / 背面（默认小猪三视图，refer 至少 1 张），tag o_108，不绑音色。轮询到 succeed 后核对回显，再用 external_task_id 复查',
+    params: {},
+  },
+  {
+    id: 'kling:element-image-voice', name: '主体 · 多图 · 绑音色', kind: 'kling-element-create', expect: 'success',
+    desc: '同上但取左栏人像正面 + 人像其他角度（至少 1 张），element_voice_id 绑本轮创建的音色，tag o_102。人像槽位默认空，全空或本轮音色没建出则不发送。Flash 隐藏',
+    params: {},
+  },
+  {
+    id: 'kling:element-video', name: '主体 · 视频', kind: 'kling-element-create', expect: 'success',
+    desc: 'reference_type=video_refer，refer_videos 取左栏主体视频（默认官方示例，自带人声），tag o_102。element_voice_info 只记提示；有非官方 voice_id 时记进会话留给清理',
+    params: {},
+  },
+  {
+    id: 'kling:element-list', name: '主体 · 自定义列表', kind: 'kling-element-list', expect: 'success',
+    desc: 'GET /v1/general/advanced-custom-elements?pageNum=1&pageSize=100。code=0、data 是数组且包含本轮创建的主体 task_id；本页满了却没找到只记提示，本轮没建过只核结构',
+    params: {},
+  },
+  {
+    id: 'kling:element-presets', name: '主体 · 官方列表', kind: 'kling-element-presets', expect: 'success',
+    desc: 'GET /v1/general/advanced-presets-elements?pageNum=1&pageSize=30。code=0、非空、至少一条有 id 且 owned_by=kling',
+    params: {},
+  },
   {
     id: 'kling:t2v-720p', name: '文生 · 720p · 16:9 · 5s', kind: 't2v', expect: 'success',
     desc: 'POST /text-to-video/{模型}。720p · 16:9 · 5s。这条同时带上 options：每次不同的 external_task_id（创建回 external_id，再用 external_task_ids 查同一系统任务）、watermark_info.enabled=true（要有 watermark_url）。创建后另 POST /tasks 查一页游标列表，不出第二段片。4.0 与 Flash 都正向',
@@ -146,9 +200,44 @@ export const KLING_CASE_DEFS: VideoCaseDef[] = [
     params: { resolution: '720p', duration: 5 },
   },
   {
-    id: 'kling:reject-4k', name: '拒绝 · 4k', kind: 't2v', expect: 'reject',
-    desc: 'resolution=4k，时长仍是 5 秒。接口枚举没有 4k。4.0 与 Flash 都应拒绝，不出片',
+    id: 'kling:t2v-4k', name: '文生 · 4k · 16:9 · 5s', kind: 't2v', expect: 'success',
+    desc: 'resolution=4k。4.0 官方档位含 4k，正向；精确 Flash 官方只有 720p，标「预期不支持」',
     params: { resolution: '4k', ratio: '16:9', duration: 5 },
+  },
+  {
+    id: 'kling:omni-element', name: '全能参考 · 多图主体 · 720p · 5s', kind: 'kling-omni-ref', expect: 'success',
+    desc: 'POST /omni-video/{模型}。contents 里 {type:element, element_id} 引用本轮「主体 · 多图（小猪）」（@element_1）。720p · 16:9 · 5s。主体没建出则不发送',
+    prompt: '@element_1 在草地上开心地蹦跳，镜头缓慢跟随。',
+    params: { resolution: '720p', ratio: '16:9', duration: 5 },
+  },
+  {
+    id: 'kling:omni-element-voice', name: '全能参考 · 绑音色主体', kind: 'kling-omni-ref', expect: 'success',
+    desc: '引用本轮绑音色主体的 element_id，提示词带台词。Flash 隐藏',
+    prompt: '@element_1 面向镜头微笑着说：“今天天气真好，我们出去走走吧。”',
+    params: { resolution: '720p', ratio: '16:9', duration: 5 },
+  },
+  {
+    id: 'kling:omni-element-video', name: '全能参考 · 视频主体', kind: 'kling-omni-ref', expect: 'success',
+    desc: '引用本轮视频主体的 element_id。视频主体自带音色，Flash 也隐藏',
+    prompt: '@element_1 在客厅里向镜头挥手并微笑。',
+    params: { resolution: '720p', ratio: '16:9', duration: 5 },
+  },
+  {
+    id: 'kling:omni-voice', name: '全能参考 · 自定义音色', kind: 'kling-omni-ref', expect: 'success',
+    desc: 'contents 里 {type:voice, voice_id} 引用本轮创建的音色（@voice_1）。Flash 隐藏',
+    prompt: '一位年轻女性面向镜头说：“欢迎来到可灵四点零的测试。”使用 @voice_1 作为她的声音。',
+    params: { resolution: '720p', ratio: '16:9', duration: 5 },
+  },
+  {
+    id: 'kling:omni-preset-voice', name: '全能参考 · 官方音色', kind: 'kling-omni-ref', expect: 'success',
+    desc: '引用「音色 · 官方列表」拿到的第一个官方 voice_id。列表没跑或没拿到则不发送。Flash 隐藏',
+    prompt: '一位年轻女性面向镜头说：“欢迎来到可灵四点零的测试。”使用 @voice_1 作为她的声音。',
+    params: { resolution: '720p', ratio: '16:9', duration: 5 },
+  },
+  {
+    id: 'kling:reject-8k', name: '拒绝 · 8k', kind: 't2v', expect: 'reject',
+    desc: 'resolution=8k，时长仍是 5 秒。接口枚举最高 4k。4.0 与 Flash 都应拒绝，不出片',
+    params: { resolution: '8k', ratio: '16:9', duration: 5 },
   },
   {
     id: 'kling:reject-31s', name: '拒绝 · 31s', kind: 't2v', expect: 'reject',
@@ -160,7 +249,68 @@ export const KLING_CASE_DEFS: VideoCaseDef[] = [
     desc: 'duration=2，低于 3 秒下限。固定 720p · 16:9。4.0 与 Flash 都应拒绝，不出片',
     params: { resolution: '720p', ratio: '16:9', duration: 2 },
   },
+  {
+    id: 'kling:reject-voice-both', name: '拒绝 · 音色同传 voice_url 与 video_id', kind: 'kling-voice-create', expect: 'reject',
+    desc: 'voice_url 与 video_id 互斥，同传应拒绝（video_id 填占位 1）。意外建出音色会记进清理。Flash 隐藏',
+    params: {},
+  },
+  {
+    id: 'kling:reject-voice-none', name: '拒绝 · 音色两者都不传', kind: 'kling-voice-create', expect: 'reject',
+    desc: 'voice_url 与 video_id 必须且只能传一个，都不传应拒绝。意外建出音色会记进清理。Flash 隐藏',
+    params: {},
+  },
+  {
+    id: 'kling:reject-voice-4.0-video', name: '拒绝 · 音色用 4.0 成片 video_id', kind: 'kling-voice-create', expect: 'reject',
+    desc: 'video_id 取本轮「文生 · 720p · 16:9 · 5s」查询结果里 outputs[type=video].id（不是任务 id），4.0 成片不支持建音色，应拒绝。没拿到则不发送。Flash 隐藏',
+    params: {},
+  },
+  {
+    id: 'kling:reject-voice-name', name: '拒绝 · 音色名 21 字', kind: 'kling-voice-create', expect: 'reject',
+    desc: 'voice_name 上限 20 字，发 21 个 x 加合法 voice_url，应拒绝。意外建出音色会记进清理。Flash 隐藏',
+    params: {},
+  },
+  {
+    id: 'kling:reject-element-name', name: '拒绝 · 主体名 21 字', kind: 'kling-element-create', expect: 'reject',
+    desc: 'element_name 上限 20 字，发 21 个 x，其余与多图主体相同，应拒绝。意外建出主体会记进清理',
+    params: {},
+  },
+  {
+    id: 'kling:reject-element-desc', name: '拒绝 · 主体描述 101 字', kind: 'kling-element-create', expect: 'reject',
+    desc: 'element_description 上限 100 字，发 101 个 x，其余与多图主体相同，应拒绝。意外建出主体会记进清理',
+    params: {},
+  },
+  {
+    id: 'kling:reject-element-nolist', name: '拒绝 · 缺 element_image_list', kind: 'kling-element-create', expect: 'reject',
+    desc: 'reference_type=image_refer 但不传 element_image_list，应拒绝。意外建出主体会记进清理',
+    params: {},
+  },
+  {
+    id: 'kling:reject-element-4refs', name: '拒绝 · refer_images 4 张', kind: 'kling-element-create', expect: 'reject',
+    desc: 'refer_images 上限 3 张，发 侧/背/侧/背 4 张（复用左栏链接），应拒绝。拒绝原因可能记成图片重复，只判被拒。意外建出主体会记进清理',
+    params: {},
+  },
+  {
+    id: 'kling:reject-omni-original-voice', name: '拒绝 · audio=original 加音色', kind: 'kling-omni-ref', expect: 'reject',
+    desc: 'POST /omni-video/{模型}。和正向全能参考同一形态：feature_video 取左栏参考视频、aspect_ratio=adaptive、audio=original，只多了一条 voice_id 引用，应拒绝。voice_id 优先官方音色、没有再用本轮音色。两边都拿不到则不发送。Flash 隐藏',
+    prompt: '参考 @video_1 的运镜生成新视频，人物用 @voice_1 的声音说：“你好。”',
+    params: { resolution: '720p', ratio: 'adaptive', duration: 5 },
+  },
+  {
+    id: 'kling:delete-elements', name: '清理 · 删除主体', kind: 'kling-delete-elements', expect: 'success',
+    desc: 'POST /v1/general/delete-advanced-elements，本轮建出的主体（含意外泄漏的）每个 id 一条；code=0 后再按创建 task_id 单查要求 element status=deleted。没有可删 id 时不发请求、记通过',
+    params: {},
+  },
+  {
+    id: 'kling:delete-voices', name: '清理 · 删除音色', kind: 'kling-delete-voices', expect: 'success',
+    desc: 'POST /v1/general/delete-voices，本轮创建的音色 + 视频主体顺带建出的非官方音色 + 意外泄漏的，每个 id 一条，只看 code=0。Flash 也保留（视频主体仍会顺带建音色）。没有可删 id 时不发请求、记通过',
+    params: {},
+  },
 ]
+
+/** 精确 Flash 去掉音色相关与视频主体引用的用例（13 条），4.0 共 36 条、Flash 23 条。 */
+export function klingCaseDefsFor(model: string): VideoCaseDef[] {
+  return klingIsFlash(model) ? KLING_CASE_DEFS.filter(d => !KLING_FLASH_HIDDEN.has(d.id)) : KLING_CASE_DEFS
+}
 
 export interface KlingPlan {
   kind: 'task'
@@ -175,6 +325,15 @@ export interface KlingMediaUrls {
   lastFrame: string
   refImage?: string
   refVideo?: string
+  /** 主体 / 音色素材槽位（左栏 Kling 专属，缺省视为空） */
+  elementFront?: string
+  elementSide?: string
+  elementBack?: string
+  personFront?: string
+  personOther1?: string
+  personOther2?: string
+  elementVideo?: string
+  voiceAudio?: string
 }
 
 export function klingTaskListBody(): Record<string, unknown> {
@@ -409,6 +568,14 @@ export function klingMatchExternalQuery(json: any, externalTaskId: string): { ta
   return { taskId, externalId }
 }
 
+/** outputs[type=video] 的资源 id（不是任务 id）。给「音色用 4.0 成片 video_id」用例取数。 */
+export function klingExtractVideoOutputId(json: any, taskId?: string | null): string | null {
+  const outputs = klingFindTask(json, taskId)?.outputs
+  if (!Array.isArray(outputs)) return null
+  const video = outputs.find(item => item && item.type === 'video' && item.id != null && String(item.id).trim())
+  return video ? String(video.id).trim() : null
+}
+
 export function klingExtractWatermarkUrl(json: any, taskId?: string | null): string | null {
   const outputs = klingFindTask(json, taskId)?.outputs
   if (!Array.isArray(outputs)) return null
@@ -524,7 +691,7 @@ function klingListChecks(rec: VideoRecord): VideoCheck[] {
 
 /**
  * 正向：HTTP 2xx、succeeded、有 video url、成片过分辨率档、时长与请求 ±1s。
- * 比例只判文生。写了时长（含默认 10 秒）时 usage.output_duration 必须对上。
+ * 比例判文生与全能参考引用。写了时长（含默认 10 秒）时 usage.output_duration 必须对上。
  * 任务没成功就停在地址，不再堆成片项。
  */
 export function klingBuildChecks(rec: VideoRecord): VideoCheck[] {
@@ -606,7 +773,7 @@ export function klingBuildChecks(rec: VideoRecord): VideoCheck[] {
     })
   }
   const wantRatio = rec.targets.ratio
-  if (rec.kind === 't2v' && typeof wantRatio === 'string' && wantRatio !== 'adaptive' && rec.probe && rec.probe.w && rec.probe.h) {
+  if ((rec.kind === 't2v' || rec.kind === 'kling-omni-ref') && typeof wantRatio === 'string' && wantRatio !== 'adaptive' && rec.probe && rec.probe.w && rec.probe.h) {
     const hit = vidCheckRatio(wantRatio, rec.probe.w, rec.probe.h, KLING_RATIO_TOL)
     checks.push({
       name: '宽高比',

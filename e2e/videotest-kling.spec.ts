@@ -9,6 +9,14 @@ const CORS = {
 }
 
 const KLING_CASES = [
+  '音色 · 创建（voice_url）',
+  '音色 · 自定义列表',
+  '音色 · 官方列表',
+  '主体 · 多图（小猪）',
+  '主体 · 多图 · 绑音色',
+  '主体 · 视频',
+  '主体 · 自定义列表',
+  '主体 · 官方列表',
   '文生 · 720p · 16:9 · 5s',
   '首帧 · 720p · 5s',
   '文生 · 1080p · 16:9 · 5s',
@@ -17,13 +25,31 @@ const KLING_CASES = [
   '文生 · 720p · 9:16 · 3s',
   '文生 · 720p · 16:9 · 默认 10s',
   '全能参考 · 720p · 5s',
-  '拒绝 · 4k',
+  '文生 · 4k · 16:9 · 5s',
+  '全能参考 · 多图主体 · 720p · 5s',
+  '全能参考 · 绑音色主体',
+  '全能参考 · 视频主体',
+  '全能参考 · 自定义音色',
+  '全能参考 · 官方音色',
+  '拒绝 · 8k',
   '拒绝 · 31s',
   '拒绝 · 2s',
+  '拒绝 · 音色同传 voice_url 与 video_id',
+  '拒绝 · 音色两者都不传',
+  '拒绝 · 音色用 4.0 成片 video_id',
+  '拒绝 · 音色名 21 字',
+  '拒绝 · 主体名 21 字',
+  '拒绝 · 主体描述 101 字',
+  '拒绝 · 缺 element_image_list',
+  '拒绝 · refer_images 4 张',
+  '拒绝 · audio=original 加音色',
+  '清理 · 删除主体',
+  '清理 · 删除音色',
 ]
 
 const FLASH_UNSUPPORTED = [
   '文生 · 1080p · 16:9 · 5s',
+  '文生 · 4k · 16:9 · 5s',
   '首中尾帧 · 720p · 5s',
   '文生 · 720p · 16:9 · 21s',
 ]
@@ -132,7 +158,7 @@ test('切到 Kling：出片用例和三条拒绝、ainowork 前缀、Flash 三�
   await expect(page.locator('[data-case-name="首帧 · 720p · 5s"]').getByText('预期不支持', { exact: true })).toHaveCount(0)
   await expect(page.locator('[data-case-name="文生 · 720p · 9:16 · 3s"]').getByText('预期不支持', { exact: true })).toHaveCount(0)
   await expect(page.locator('[data-case-name="全能参考 · 720p · 5s"]').getByText('预期不支持', { exact: true })).toHaveCount(0)
-  await expect(page.locator('[data-case-name="拒绝 · 4k"]').getByText('预期拒绝', { exact: true })).toBeVisible()
+  await expect(page.locator('[data-case-name="拒绝 · 8k"]').getByText('预期拒绝', { exact: true })).toBeVisible()
   await expect(page.locator('[data-case-name="拒绝 · 2s"]').getByText('预期拒绝', { exact: true })).toBeVisible()
   await page.getByText('文生 · 720p · 16:9 · 默认 10s', { exact: true }).click()
   await expect(page.locator('[data-case-name="文生 · 720p · 16:9 · 默认 10s"] textarea')).not.toContainText('"duration"')
@@ -219,7 +245,7 @@ test('Kling mock：api.ainowork.ai 走 /kling，Flash 的 1080p 记已拒绝且�
       return
     }
     if (body?.options?.external_task_id) externalId = String(body.options.external_task_id)
-    if (body?.settings?.resolution === '4k' || body?.settings?.duration === 31 || body?.settings?.duration === 2) {
+    if (body?.settings?.resolution === '8k' || body?.settings?.duration === 31 || body?.settings?.duration === 2) {
       await fulfillCors(route, {
         status: 200,
         body: JSON.stringify({ code: 1201, message: 'invalid parameter', request_id: 'req-illegal' }),
@@ -233,7 +259,7 @@ test('Kling mock：api.ainowork.ai 走 /kling，Flash 的 1080p 记已拒绝且�
       })
       return
     }
-    if (String(u).includes('kling-4.0-flash') && body?.settings?.resolution === '1080p') {
+    if (String(u).includes('kling-4.0-flash') && (body?.settings?.resolution === '1080p' || body?.settings?.resolution === '4k')) {
       await fulfillCors(route, {
         status: 400,
         body: JSON.stringify({ code: 1201, message: 'resolution not supported', request_id: 'req-reject' }),
@@ -297,6 +323,13 @@ test('Kling mock：api.ainowork.ai 走 /kling，Flash 的 1080p 记已拒绝且�
   await expect(hd.getByText('错误结构')).toHaveCount(0)
   expect(posts.some(item => item.url === 'https://api.ainowork.ai/kling/text-to-video/kling-4.0-flash' && item.body?.settings?.resolution === '1080p')).toBeTruthy()
 
+  // Flash 的 4k 预期不支持：网关 400 → ✓ 已拒绝，不做错误体核查
+  await runNamedCase(page, '文生 · 4k · 16:9 · 5s')
+  const uhd = page.locator('[data-case-name="文生 · 4k · 16:9 · 5s"]')
+  await expect(uhd.getByText('✓ 已拒绝')).toBeVisible({ timeout: 20_000 })
+  await expect(uhd.getByText('错误结构')).toHaveCount(0)
+  expect(posts.some(item => item.url === 'https://api.ainowork.ai/kling/text-to-video/kling-4.0-flash' && item.body?.settings?.resolution === '4k')).toBeTruthy()
+
   await runNamedCase(page, '文生 · 720p · 16:9 · 21s')
   const long = page.locator('[data-case-name="文生 · 720p · 16:9 · 21s"]')
   await expect(long.getByText('✓ 已拒绝')).toBeVisible({ timeout: 20_000 })
@@ -305,9 +338,9 @@ test('Kling mock：api.ainowork.ai 走 /kling，Flash 的 1080p 记已拒绝且�
 
   await inputByLabel(page, '模型编码').fill('kling-4.0')
   await inputByLabel(page, '模型编码').blur()
-  await runNamedCase(page, '拒绝 · 4k')
-  await expect(page.locator('[data-case-name="拒绝 · 4k"]').getByText('✓ 已拒绝')).toBeVisible({ timeout: 20_000 })
-  expect(posts.some(item => item.body?.settings?.resolution === '4k' && item.body?.settings?.duration === 5)).toBeTruthy()
+  await runNamedCase(page, '拒绝 · 8k')
+  await expect(page.locator('[data-case-name="拒绝 · 8k"]').getByText('✓ 已拒绝')).toBeVisible({ timeout: 20_000 })
+  expect(posts.some(item => item.body?.settings?.resolution === '8k' && item.body?.settings?.duration === 5)).toBeTruthy()
   await runNamedCase(page, '拒绝 · 2s')
   await expect(page.locator('[data-case-name="拒绝 · 2s"]').getByText('✓ 已拒绝')).toBeVisible({ timeout: 20_000 })
   expect(posts.some(item => item.body?.settings?.duration === 2 && item.body?.settings?.resolution === '720p')).toBeTruthy()

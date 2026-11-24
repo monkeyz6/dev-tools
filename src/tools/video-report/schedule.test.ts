@@ -105,4 +105,47 @@ describe('videoScheduleDeps', () => {
     // 素材组排在了登记后面：登记找不到更早的素材组，按缺失放行不死等
     assert.deepEqual(videoScheduleDeps(list, { materials: true })[0], [])
   })
+
+  it('Kling 管理链路：列表 / 引用等创建，两个删除等全批', () => {
+    const list = [
+      cse('kling:voice-create', 'kling-voice-create'),                       // 0
+      cse('kling:voice-list', 'kling-voice-list'),                           // 1
+      cse('kling:voice-presets', 'kling-voice-presets'),                     // 2
+      cse('kling:element-image', 'kling-element-create'),                    // 3
+      cse('kling:element-image-voice', 'kling-element-create'),              // 4
+      cse('kling:element-video', 'kling-element-create'),                    // 5
+      cse('kling:element-list', 'kling-element-list'),                       // 6
+      cse('kling:t2v-720p', 't2v'),                                          // 7
+      cse('kling:omni-element', 'kling-omni-ref'),                           // 8
+      cse('kling:omni-element-voice', 'kling-omni-ref'),                     // 9
+      cse('kling:omni-element-video', 'kling-omni-ref'),                     // 10
+      cse('kling:omni-voice', 'kling-omni-ref'),                             // 11
+      cse('kling:omni-preset-voice', 'kling-omni-ref'),                      // 12
+      cse('kling:reject-voice-4.0-video', 'kling-voice-create', 'reject'),   // 13
+      cse('kling:reject-omni-original-voice', 'kling-omni-ref', 'reject'),   // 14
+      cse('kling:delete-elements', 'kling-delete-elements'),                 // 15
+      cse('kling:delete-voices', 'kling-delete-voices'),                     // 16
+    ]
+    const deps = videoScheduleDeps(list, { materials: false })
+    assert.deepEqual(deps[1], [0])
+    assert.deepEqual(deps[2], [])
+    assert.deepEqual(deps[4], [0])
+    assert.deepEqual(deps[6], [3, 4, 5])
+    assert.deepEqual(deps[8], [3])
+    assert.deepEqual(deps[9], [4])
+    assert.deepEqual(deps[10], [5])
+    assert.deepEqual(deps[11], [0])
+    assert.deepEqual(deps[12], [2])
+    assert.deepEqual(deps[13], [7])
+    assert.deepEqual(deps[14], [0, 2])
+    assert.deepEqual(deps[15], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14])
+    assert.deepEqual(deps[16], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+    // 前置不在批内则不等（只跑了部分用例时按缺失放行）
+    const solo = videoScheduleDeps([
+      cse('kling:element-list', 'kling-element-list'),
+      cse('kling:delete-voices', 'kling-delete-voices'),
+    ], { materials: false })
+    assert.deepEqual(solo[0], [])
+    assert.deepEqual(solo[1], [0])
+  })
 })

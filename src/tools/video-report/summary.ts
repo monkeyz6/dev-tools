@@ -26,7 +26,7 @@ export function videoWorkbenchExpect(hasResult: boolean, stored: VideoExpect | u
   return live
 }
 
-const VIDEO_CAPABILITY_ORDER = ['request', 'task', 'prompt', 'taskType', 'videoUrl', 'officialHost', 'probe', 'resolution', 'duration', 'ratio', 'audio', 'echo', 'watermark', 'usage', 'external', 'taskList', 'lastFrame', 'draft', 'reject', 'material'] as const
+const VIDEO_CAPABILITY_ORDER = ['request', 'task', 'prompt', 'taskType', 'videoUrl', 'officialHost', 'probe', 'resolution', 'duration', 'ratio', 'audio', 'echo', 'watermark', 'usage', 'external', 'taskList', 'lastFrame', 'draft', 'reject', 'material', 'voice', 'element', 'resource', 'assetList', 'cleanup'] as const
 const VIDEO_CAPABILITY_LABEL: Record<string, string> = {
   request: '接口连通',
   task: '任务成功',
@@ -48,6 +48,11 @@ const VIDEO_CAPABILITY_LABEL: Record<string, string> = {
   draft: '样片复用',
   reject: '拒绝 / 审核',
   material: '素材登记',
+  voice: '音色资源',
+  element: '主体资源',
+  resource: '资源归属',
+  assetList: '资源列表',
+  cleanup: '资源清理',
 }
 
 function videoCapabilityKey(rawName: string): string | null {
@@ -71,6 +76,11 @@ function videoCapabilityKey(rawName: string): string | null {
   if (rawName.startsWith('样片复用')) return 'draft'
   if (rawName === '预期拒绝' || rawName === '预期不支持') return 'reject'
   if (rawName.startsWith('素材') || rawName.startsWith('素材组')) return 'material'
+  if (rawName === 'voice_id' || rawName === 'voice_name' || rawName === 'trial_url') return 'voice'
+  if (rawName === 'owned_by') return 'resource'
+  if (rawName.startsWith('element_') || rawName === 'reference_type' || rawName === 'tag_list') return 'element'
+  if (rawName === '自定义列表' || rawName === '官方列表') return 'assetList'
+  if (rawName === '删除主体' || rawName === '删除音色') return 'cleanup'
   return null
 }
 
@@ -135,8 +145,8 @@ function videoTruncate(s: string, max = 140): string {
 }
 
 /** 拒绝 / 不支持类用例没按预期拒绝时：真出片了才是「未被拒绝」，没出片（素材拉取失败、5xx、超时）是「请求异常」 */
-export function videoNegativeProduced(r: Pick<VideoRecord, 'videoUrl'>): boolean {
-  return !!r.videoUrl
+export function videoNegativeProduced(r: Pick<VideoRecord, 'videoUrl'> & { targets?: VideoRecord['targets'] }): boolean {
+  return !!r.videoUrl || r.targets?.mgmtProduced === true
 }
 
 function videoIssueText(r: VideoRecord, firstFail: VideoCheck | null): string | null {

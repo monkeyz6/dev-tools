@@ -2,6 +2,21 @@ import type { VideoCaseKind } from './types.ts'
 import { VIDEO_KIND_ROLES } from './seedance-features.ts'
 import { MINIMAX_SOURCE_CASE_ID } from './minimax.ts'
 import { omniNeedsPrevious } from './google-omni.ts'
+import { klingIsDeleteKind } from './kling-assets.ts'
+
+/** Kling 管理链路的依赖：值里的每条前置 id 都在批内取最早一条。 */
+const KLING_ASSET_DEPS: Record<string, string[]> = {
+  'kling:voice-list': ['kling:voice-create'],
+  'kling:element-image-voice': ['kling:voice-create'],
+  'kling:element-list': ['kling:element-image', 'kling:element-image-voice', 'kling:element-video'],
+  'kling:omni-element': ['kling:element-image'],
+  'kling:omni-element-voice': ['kling:element-image-voice'],
+  'kling:omni-element-video': ['kling:element-video'],
+  'kling:omni-voice': ['kling:voice-create'],
+  'kling:omni-preset-voice': ['kling:voice-presets'],
+  'kling:reject-omni-original-voice': ['kling:voice-create', 'kling:voice-presets'],
+  'kling:reject-voice-4.0-video': ['kling:t2v-720p'],
+}
 
 /**
  * 并发批量运行的依赖表：deps[i] = 第 i 条要等的前置用例下标（只指向更早的下标）。
@@ -48,6 +63,19 @@ export function videoScheduleDeps(
         if (list[j].def.expect === 'success' && !omniNeedsPrevious(list[j].def)) d.push(j)
       }
       if (id === 'google-omni:extend') d.push(...firstEarlier(i, x => x.def.id === 'google-omni:edit'))
+    }
+    // Kling 管理链路：音色 / 主体 / 引用的依赖见 KLING_ASSET_DEPS
+    const klingWants = KLING_ASSET_DEPS[id]
+    if (klingWants) {
+      for (const want of klingWants) {
+        for (let j = 0; j < i; j++) {
+          if (list[j].def.id === want) { d.push(j); break }
+        }
+      }
+    }
+    // Kling 两个删除用例等所有更早的用例落定
+    if (klingIsDeleteKind(c.kind)) {
+      for (let j = 0; j < i; j++) d.push(j)
     }
   }
   return deps

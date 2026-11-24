@@ -31,13 +31,21 @@ import {
 } from './video-report/minimax'
 import type { MinimaxSourceRef } from './video-report/minimax'
 import {
-  KLING_CASE_DEFS, KLING_DEFAULT_MODEL, KLING_MODEL_OPTIONS,
-  klingBuildChecks, klingBuildPlan, klingBusinessCode, klingBusinessRejected, klingCapabilityHint, klingExpect, klingExternalQueryEndpoint, klingExtractExternalId, klingExtractRequestId, klingExtractStatus, klingExtractTaskId,
-  klingExtractUsage, klingExtractVideoUrl, klingExtractWatermarkUrl, klingFormatTaskError, klingMatchExternalQuery, klingNewExternalTaskId, klingQueryEndpoint, klingReadTaskList, klingStampExternalTaskId, klingTaskListBody,
+  KLING_DEFAULT_MODEL, KLING_MODEL_OPTIONS,
+  klingBuildChecks, klingBuildPlan, klingBusinessCode, klingBusinessRejected, klingCapabilityHint, klingCaseDefsFor, klingExpect, klingExternalQueryEndpoint, klingExtractExternalId, klingExtractRequestId, klingExtractStatus, klingExtractTaskId,
+  klingExtractUsage, klingExtractVideoOutputId, klingExtractVideoUrl, klingExtractWatermarkUrl, klingFlashHides, klingFormatTaskError, klingIsFlash, klingMatchExternalQuery, klingNewExternalTaskId, klingQueryEndpoint, klingReadTaskList, klingStampExternalTaskId, klingTaskListBody,
   videoIsKlingPreset, videoKlingPath, videoKlingUrl, videoLooksLikeKlingModel,
 } from './video-report/kling'
+import {
+  KLING_ASSET_DEFAULT_URLS, KLING_ELEMENT_DELETE_PATH, KLING_VOICE_DELETE_PATH,
+  klingAssetBuildChecks, klingAssetBuildPlan, klingAssetElement, klingAssetElements, klingAssetExternalId, klingAssetIdStr, klingAssetListItems, klingAssetWantFromBody,
+  klingAssetPresets, klingAssetQueryEndpoint, klingAssetResourceId, klingAssetStatus, klingAssetTaskId, klingAssetTaskMsg, klingAssetVoice,
+  klingBoundSession, klingChannelSig, klingDeleteSendItems, klingElementAutoVoiceId, klingElementQueryEndpoint, klingFillPreviewSession, klingIsAssetKind, klingIsDeleteKind, klingIsManagementKind, klingStringifyIds,
+  klingFormatBody, klingNewNonce, klingParseJson, klingQuoteBigIds, klingSessionApply, klingSessionEmpty, klingSessionFromSnapshot, klingStampAssetBody,
+} from './video-report/kling-assets'
+import type { KlingSession } from './video-report/kling-assets'
 import { videoClassify, videoScoreBucket, videoVerdict, videoWorkbenchExpect } from './video-report/summary'
-import { videoCanReprobe, videoCanRequery, videoHasUsableProbe, videoReprobeSrc, videoRetryAction, videoRetrySort, videoRetryTargets } from './video-report/retry'
+import { videoCanReprobe, videoCanRequery, videoHasUsableProbe, videoReprobeSrc, videoRetryAction, videoRetrySort, videoRetryTargets, videoRetryWithCleanup } from './video-report/retry'
 import { videoScheduleDeps } from './video-report/schedule'
 import { videoGroupBatches, videoTrimByBatch } from './video-report/batches'
 import { VIDEO_KIND_ROLES, videoApplyFeatureEcho, videoExtractEcho, videoAutoDurationChecks, videoDraftFinalContent, videoExtractFeatureEcho, videoFeatureChecks } from './video-report/seedance-features'
@@ -133,7 +141,7 @@ function videoUrlOrDefault(saved: string | undefined, role: keyof typeof VIDEO_D
 
 /** 切协议时只替换仍等于该协议默认值的槽，用户手改过的 URL 不动 */
 function applyProtocolDefaultUrls(next: VideoApiType, prev: VideoMediaUrls): VideoMediaUrls {
-  const seedanceDef = (role: keyof VideoMediaUrls, v: string) => v === VIDEO_DEFAULT_URLS[role] || VIDEO_LEGACY_DEFAULT_URLS[role].includes(v)
+  const seedanceDef = (role: keyof typeof VIDEO_DEFAULT_URLS, v: string) => v === VIDEO_DEFAULT_URLS[role] || VIDEO_LEGACY_DEFAULT_URLS[role].includes(v)
   const omniDef = (role: keyof typeof OMNI_DEFAULT_URLS, v: string) => v === OMNI_DEFAULT_URLS[role]
   if (next === 'google-omni') {
     return {
@@ -167,6 +175,15 @@ interface VideoMediaUrls {
   refVideo: string
   refAudio: string
   sensitiveFace: string
+  /** Kling 主体 / 音色素材槽位 */
+  elementFront: string
+  elementSide: string
+  elementBack: string
+  personFront: string
+  personOther1: string
+  personOther2: string
+  elementVideo: string
+  voiceAudio: string
 }
 interface VideoPlan {
   kind: 'task' | 'openapi'
@@ -236,6 +253,9 @@ function videoLoadChannels(): VideoChannel[] {
 function videoLoadUi(): {
   apiType?: VideoApiType; model?: string; prompt?: string; testMaterials?: boolean; concurrency?: number
   firstFrame?: string; lastFrame?: string; refImage?: string; refVideo?: string; refAudio?: string; sensitiveFace?: string
+  elementFront?: string; elementSide?: string; elementBack?: string
+  personFront?: string; personOther1?: string; personOther2?: string
+  elementVideo?: string; voiceAudio?: string
 } {
   if (typeof window === 'undefined') return {}
   try {
@@ -500,7 +520,7 @@ function videoIsNegative(rec: Pick<VideoRecord, 'expect'>): boolean {
 
 /** 拒绝 / 不支持类的判定：提交 4xx 或任务 failed 都算「已按预期拒绝」，真出片才算没拒 */
 function videoNegativeOutcome(rec: VideoRecord): { rejected: boolean; produced: boolean; actual: string } {
-  const produced = videoTaskSucceeded(rec.taskStatus || '') && !!rec.videoUrl
+  const produced = videoTaskSucceeded(rec.taskStatus || '') && (!!rec.videoUrl || rec.targets.mgmtProduced === true)
   const http4xx = rec.status >= 400 && rec.status < 500
   // 提交 4xx 不会写入 taskId；查询 4xx 已有 taskId，只是轮询终态，不能算模型拒绝
   const submitRejected = http4xx && !rec.taskId
@@ -511,7 +531,7 @@ function videoNegativeOutcome(rec: VideoRecord): { rejected: boolean; produced: 
   const taskFailed = videoTaskFailed(rec.taskStatus || '') && !expired
   const mediaFetchErr = videoIsMediaFetchError(rec.error)
   const rejected = !produced && !mediaFetchErr && (submitRejected || businessRejected || taskFailed)
-  const actual = produced ? '任务成功并出片'
+  const actual = produced ? (rec.targets.mgmtProduced === true && !rec.videoUrl ? '任务成功并建出资源' : '任务成功并出片')
     : mediaFetchErr ? (omniIsCorsError(rec.error)
       ? `素材跨域读失败（浏览器 fetch 被拦，不是模型拒绝，请换左栏链接）· ${rec.error}`
       : `素材拉取失败（网关取不到图，不是模型拒绝，请换左栏「敏感人像」链接）· ${rec.error}`)
@@ -555,7 +575,7 @@ function videoBuildChecks(rec: VideoRecord): VideoCheck[] {
     return checks
   }
   if (videoApiTypeOf(rec.apiType) === 'kling') {
-    checks.push(...klingBuildChecks(rec))
+    checks.push(...(klingIsManagementKind(rec.kind) ? klingAssetBuildChecks(rec) : klingBuildChecks(rec)))
     return checks
   }
 
@@ -716,7 +736,7 @@ function videoBuildCases(testMaterials: boolean, apiType: VideoApiType = 'seedan
     : apiType === 'minimax'
       ? minimaxCaseDefsFor(model || MINIMAX_DEFAULT_MODEL)
       : apiType === 'kling'
-        ? KLING_CASE_DEFS
+        ? klingCaseDefsFor(model || KLING_DEFAULT_MODEL)
         : (testMaterials ? [...VIDEO_MATERIAL_DEFS, ...VIDEO_CASE_DEFS] : VIDEO_CASE_DEFS)
   return defs.map(d => ({
     id: d.id,
@@ -738,6 +758,11 @@ function videoMergeCases(prev: VideoCase[], next: VideoCase[]): VideoCase[] {
     if (!old) return n
     return { ...n, selected: old.selected, expanded: old.expanded, status: old.status, result: old.result, editedPreview: old.editedPreview }
   })
+}
+
+/** Kling 删除用例的手改预览只对当前这批有效：新批/清会话时清掉，免得拿上一批会话的 id 发请求 */
+function videoClearKlingDeleteEdits(list: VideoCase[]) {
+  for (const c of list) if (klingIsDeleteKind(c.kind)) c.editedPreview = null
 }
 
 function videoDownloadText(name: string, content: string, mime: string) {
@@ -1024,6 +1049,14 @@ function VideoApiTestTool() {
       refVideo: videoUrlOrDefault(ui0.refVideo, 'refVideo'),
       refAudio: videoUrlOrDefault(ui0.refAudio, 'refAudio'),
       sensitiveFace: videoUrlOrDefault(ui0.sensitiveFace, 'sensitiveFace'),
+      elementFront: ui0.elementFront ?? KLING_ASSET_DEFAULT_URLS.elementFront,
+      elementSide: ui0.elementSide ?? KLING_ASSET_DEFAULT_URLS.elementSide,
+      elementBack: ui0.elementBack ?? KLING_ASSET_DEFAULT_URLS.elementBack,
+      personFront: ui0.personFront ?? KLING_ASSET_DEFAULT_URLS.personFront,
+      personOther1: ui0.personOther1 ?? KLING_ASSET_DEFAULT_URLS.personOther1,
+      personOther2: ui0.personOther2 ?? KLING_ASSET_DEFAULT_URLS.personOther2,
+      elementVideo: ui0.elementVideo ?? KLING_ASSET_DEFAULT_URLS.elementVideo,
+      voiceAudio: ui0.voiceAudio ?? KLING_ASSET_DEFAULT_URLS.voiceAudio,
     }
     return ui0ApiType === 'google-omni' ? applyProtocolDefaultUrls('google-omni', loaded) : loaded
   })
@@ -1055,6 +1088,8 @@ function VideoApiTestTool() {
   /** 本轮「样片 · 480p」的任务 id 与成片规格，「样片转正式」引用它 */
   const seedanceSessionRef = useRef<{ draft: VideoDraftRef | null }>({ draft: null })
   const minimaxSessionRef = useRef<MinimaxSourceRef | null>(null)
+  /** 本轮 Kling 会话：音色 / 主体 / 官方音色 / 4.0 成片 id / 待清理泄漏，按 runId+渠道绑定 */
+  const klingSessionRef = useRef<KlingSession | null>(null)
   const omniMediaCacheRef = useRef(new Map<string, { mime: string; b64: string }>())
   const omniBlobUrlsRef = useRef(new Set<string>())
   const previewRecRef = useRef<VideoRecord | null>(null)
@@ -1094,6 +1129,9 @@ function VideoApiTestTool() {
         apiType, model, prompt, testMaterials, concurrency,
         firstFrame: urls.firstFrame, lastFrame: urls.lastFrame,
         refImage: urls.refImage, refVideo: urls.refVideo, refAudio: urls.refAudio, sensitiveFace: urls.sensitiveFace,
+        elementFront: urls.elementFront, elementSide: urls.elementSide, elementBack: urls.elementBack,
+        personFront: urls.personFront, personOther1: urls.personOther1, personOther2: urls.personOther2,
+        elementVideo: urls.elementVideo, voiceAudio: urls.voiceAudio,
       }))
     } catch { /* ignore */ }
   }, [apiType, model, prompt, testMaterials, concurrency, urls])
@@ -1110,6 +1148,15 @@ function VideoApiTestTool() {
     setCases(prev => videoMergeCases(prev, videoBuildCases(false, 'minimax', model)))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiType, minimaxImageKey])
+
+  // Kling 只在 4.0 / 精确 Flash 之间切换时重建用例表（Flash 隐藏音色相关用例）；批量或单跑进行中都不重建，跑完再刷
+  const klingFlashKey = apiType === 'kling' ? String(klingIsFlash(model)) : ''
+  const anyCaseRunning = cases.some(c => c.status === 'running')
+  useEffect(() => {
+    if (apiType !== 'kling' || running || anyCaseRunning) return
+    setCases(prev => videoMergeCases(prev, videoBuildCases(false, 'kling', model)))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [apiType, klingFlashKey, running, anyCaseRunning])
 
   useEffect(() => {
     if (!exportJob) return
@@ -1323,6 +1370,7 @@ function VideoApiTestTool() {
     omniSessionRef.current = { lastInteractionId: null }
     seedanceSessionRef.current = { draft: null }
     minimaxSessionRef.current = null
+    klingSessionRef.current = null
     omniMediaCacheRef.current = new Map()
     assetsRef.current = { groupId: null }
     currentRunIdRef.current = null
@@ -1343,7 +1391,9 @@ function VideoApiTestTool() {
     }
     if (nextModel !== model) setModel(nextModel)
     setUrls(prev => applyProtocolDefaultUrls(t, prev))
-    setCases(videoBuildCases(t === 'seedance' && testMaterials, t, nextModel))
+    const nextCs = videoBuildCases(t === 'seedance' && testMaterials, t, nextModel)
+    videoClearKlingDeleteEdits(nextCs)
+    setCases(nextCs)
   }
 
   const persistRecord = async (rec: VideoRecord) => {
@@ -1997,8 +2047,8 @@ function VideoApiTestTool() {
       const qt = await q.text()
       rec.status = q.status
       rec.respHeaders = Object.fromEntries(q.headers.entries())
-      rec.rawSnippet = videoFormatBody(qt)
-      lastJson = videoParseJson(qt)
+      rec.rawSnippet = klingFormatBody(qt)
+      lastJson = klingParseJson(qt)
       klingNoteRequestId(rec, lastJson)
       rec.taskStatus = klingExtractStatus(lastJson, rec.taskId) || rec.taskStatus
       rec.pollLog.push({ at: Date.now(), status: rec.taskStatus || '' })
@@ -2014,6 +2064,9 @@ function VideoApiTestTool() {
     if (remote) rec.targets.outputUri = remote
     const usage = klingExtractUsage(lastJson, rec.taskId)
     if (usage) rec.usage = usage
+    // outputs id 只认任务成功且真的拿到了成片地址的响应
+    const outId = (remote && videoTaskSucceeded(rec.taskStatus || '')) ? klingExtractVideoOutputId(lastJson, rec.taskId) : null
+    if (outId) rec.targets.t2vVideoId = outId
     const watermarkUrl = klingExtractWatermarkUrl(lastJson, rec.taskId)
     if (watermarkUrl) rec.targets.watermarkUrl = watermarkUrl
     klingNoteRequestId(rec, lastJson)
@@ -2038,7 +2091,11 @@ function VideoApiTestTool() {
   }
 
   const runKling = async (c: VideoCase, ch: VideoChannel, apiKey: string, rec: VideoRecord) => {
-    const built = klingBuildPlan(c.def, model.trim() || KLING_DEFAULT_MODEL, prompt, urlsRef.current)
+    const m = model.trim() || KLING_DEFAULT_MODEL
+    const bound = klingBoundSession(klingSessionRef.current, ch.id, currentRunIdRef.current, klingChannelSig(ch))
+    const built = klingIsAssetKind(c.kind)
+      ? klingAssetBuildPlan(c.def, m, prompt, urlsRef.current, bound)
+      : klingBuildPlan(c.def, m, prompt, urlsRef.current)
     if (built.missing) {
       rec.ok = false
       rec.error = built.missing
@@ -2049,11 +2106,36 @@ function VideoApiTestTool() {
     let plan: VideoPlan = built.plan
     rec.targets = { ...built.targets }
     rec.skippedRoles = built.skipped
-    if (c.editedPreview != null) plan = videoParseEditedPreview(plan, c.editedPreview)
+    // 手改预览先给大整数 id 加引号：18 位 element_id / voice_id 粘贴时保精度；
+    // {{element_id}} / {{voice_id}} / {{video_id}} 按当前会话再补一遍，补不上按缺失不发送
+    if (c.editedPreview != null) {
+      const filled = klingFillPreviewSession(klingQuoteBigIds(c.editedPreview), c.id, bound)
+      if (filled.missing) {
+        rec.ok = false
+        rec.error = filled.missing
+        rec.skippedRoles = built.skipped
+        rec.checks = videoBuildChecks(rec)
+        return
+      }
+      plan = videoParseEditedPreview(plan, filled.text)
+    }
+    // id 型字段统一按字符串发：手改预览可能写成裸数字（不足 16 位不会被加引号），接口要字符串
+    plan = { ...plan, body: klingStringifyIds(plan.body) }
     const stamped = klingStampExternalTaskId(plan.body, klingNewExternalTaskId())
     plan = { ...plan, body: stamped.body }
     if (stamped.externalTaskId) rec.targets.externalTaskId = stamped.externalTaskId
     if (stamped.watermark) rec.targets.watermark = true
+    if (klingIsManagementKind(c.kind)) {
+      // 管理类：{{nonce}} / {{external_task_id}} 在发送时替换，实际发出的名字与 external id 记入 targets 供回显校验
+      const ast = klingStampAssetBody(plan.body, { nonce: klingNewNonce(), externalTaskId: stamped.externalTaskId ?? klingNewExternalTaskId() })
+      plan = { ...plan, body: ast.body }
+      if (ast.externalTaskId) rec.targets.externalTaskId = ast.externalTaskId
+      // 回显期望值按最终发出的请求体算（含手改预览与占位替换），不沿用默认计划的值
+      for (const k of ['resName', 'wantResDesc', 'wantResRefType', 'wantResTag', 'wantElementVoiceId']) delete rec.targets[k]
+      Object.assign(rec.targets, klingAssetWantFromBody(plan.body))
+      await runKlingAsset(c, ch, apiKey, rec, plan)
+      return
+    }
     rec.sentPreview = JSON.stringify(plan.body, null, 2)
 
     const resp = await videoFetch(videoKlingUrl(ch.baseUrl, plan.endpoint), VIDEO_SUBMIT_TIMEOUT_MS, {
@@ -2062,8 +2144,8 @@ function VideoApiTestTool() {
     const text = await resp.text()
     rec.status = resp.status
     rec.respHeaders = Object.fromEntries(resp.headers.entries())
-    rec.rawSnippet = videoFormatBody(text)
-    const json = videoParseJson(text)
+    rec.rawSnippet = klingFormatBody(text)
+    const json = klingParseJson(text)
     klingNoteRequestId(rec, json)
     const taskId = klingExtractTaskId(json)
     const echo = klingExtractExternalId(json, taskId)
@@ -2077,7 +2159,7 @@ function VideoApiTestTool() {
         const listResp = await videoFetch(videoKlingUrl(ch.baseUrl, '/tasks'), VIDEO_REQUEST_TIMEOUT_MS, {
           method: 'POST', headers: videoHeaders(apiKey), body: JSON.stringify(klingTaskListBody()),
         })
-        const listJson = videoParseJson(await listResp.text())
+        const listJson = klingParseJson(await listResp.text())
         const read = klingReadTaskList(listJson)
         rec.targets.listHttp = listResp.status
         if (read.code != null) rec.targets.listCode = read.code
@@ -2105,7 +2187,7 @@ function VideoApiTestTool() {
       try {
         const qUrl = videoKlingUrl(ch.baseUrl, klingExternalQueryEndpoint(rec.targets.externalTaskId))
         const q = await videoFetch(qUrl, VIDEO_REQUEST_TIMEOUT_MS, { headers: { Authorization: `Bearer ${apiKey}` } })
-        const matched = klingMatchExternalQuery(videoParseJson(await q.text()), rec.targets.externalTaskId)
+        const matched = klingMatchExternalQuery(klingParseJson(await q.text()), rec.targets.externalTaskId)
         if (matched.taskId) rec.targets.externalQueryTaskId = matched.taskId
         if (matched.externalId) rec.targets.externalQueryExternalId = matched.externalId
         rec.pollLog.push({ at: Date.now(), status: matched.taskId ? 'external_task_ids' : `external_task_ids HTTP ${q.status}` })
@@ -2122,6 +2204,397 @@ function VideoApiTestTool() {
       return
     }
     await finalizeKling(rec, polled.lastJson)
+  }
+
+  /** 管理类创建任务的单查轮询：GET /v1/general/{kind}/{task_id}，复用视频轮询节奏与停止开关 */
+  /** 单查轮询：state 由调用方持有，中途抛错也能拿到已查到的响应落账 */
+  const pollKlingAsset = async (
+    rec: VideoRecord, kind: string, ch: VideoChannel, apiKey: string,
+    shouldStop: () => boolean,
+    state: { lastJson: any; bestJson: any; stopped: boolean },
+  ): Promise<void> => {
+    const pollUrl = videoKlingUrl(ch.baseUrl, klingAssetQueryEndpoint(kind, rec.taskId || ''))
+    const t0 = Date.now()
+    // 最近一次（含创建响应）拿到 task_result 的可信响应（HTTP 2xx 且 code=0）：
+    // 后面的单查挂了也不能把已拿到的资源丢掉，错误响应也绝不能当资源来源
+    if ((klingAssetVoice(state.lastJson) || klingAssetElement(state.lastJson)) && klingBusinessCode(state.lastJson) === 0 && klingAssetResourceId(state.lastJson, kind)) {
+      state.bestJson = state.lastJson
+    }
+    // 先按 task_id 单查一次拿 task_result（创建响应就算已是终态也要查），之后照常轮询
+    let first = true
+    while (Date.now() - t0 < VIDEO_POLL_MAX_MS) {
+      if (shouldStop()) { state.stopped = true; return }
+      // 终态只认单查可信响应写回的状态：创建响应自称的 succeed、瞬时错误带的状态都不能提前停
+      const st = rec.taskStatus || ''
+      if (!first && rec.targets.queryTaskSeen === true && (videoTaskSucceeded(st) || videoTaskFailed(st))) return
+      if (!first) {
+        await sleep(VIDEO_POLL_MS)
+        if (shouldStop()) { state.stopped = true; return }
+      }
+      first = false
+      rec.pollCount += 1
+      let q: Response
+      try {
+        q = await videoFetch(pollUrl, VIDEO_REQUEST_TIMEOUT_MS, { headers: { Authorization: `Bearer ${apiKey}` } })
+      } catch (e: any) {
+        // 单查的网络/中止错误算瞬时：照常节奏再查，直到轮询总时长耗尽
+        rec.pollLog.push({ at: Date.now(), status: `单查 ${e?.message || '网络错误'}` })
+        continue
+      }
+      const qt = await q.text()
+      rec.status = q.status
+      rec.respHeaders = Object.fromEntries(q.headers.entries())
+      rec.rawSnippet = klingFormatBody(qt)
+      state.lastJson = klingParseJson(qt)
+      klingNoteRequestId(rec, state.lastJson)
+      // 每次单查都重记业务 code：上一次的不算数，没带就置空
+      rec.targets.queryCode = klingBusinessCode(state.lastJson)
+      // 单查回来的 task_id 对不上提交的任务：资源不能采信，停轮询交 finalize 记异常
+      const qTaskId = klingAssetTaskId(state.lastJson)
+      if (q.status < 400 && qTaskId && rec.taskId && qTaskId !== rec.taskId) {
+        rec.targets.queryTaskIdMismatch = qTaskId
+        rec.pollLog.push({ at: Date.now(), status: `单查返回 ${qTaskId}，与提交 ${rec.taskId} 不一致` })
+        return
+      }
+      // HTTP ≥400 的单查不可信：task_status 不采信、资源不覆盖。
+      // 408/429/5xx 算瞬时按同一节奏续查；其它 4xx 直接停
+      if (q.status >= 400) {
+        rec.pollLog.push({ at: Date.now(), status: `HTTP ${q.status}` })
+        if (q.status === 408 || q.status === 429 || q.status >= 500) continue
+        return
+      }
+      const qc = rec.targets.queryCode
+      if (qc == null) {
+        rec.pollLog.push({ at: Date.now(), status: '单查无业务码' })
+        return
+      }
+      if (qc !== 0) {
+        rec.pollLog.push({ at: Date.now(), status: `单查 code ${qc}` })
+        return
+      }
+      if (qTaskId && rec.taskId && qTaskId === rec.taskId && klingAssetStatus(state.lastJson)) rec.targets.queryTaskSeen = true
+      // 只让拿到资源 id 的响应覆盖 bestJson：后查回来的空 task_result 不能把已确认的资源顶掉
+      if ((klingAssetVoice(state.lastJson) || klingAssetElement(state.lastJson)) && klingAssetResourceId(state.lastJson, kind)) state.bestJson = state.lastJson
+      rec.taskStatus = klingAssetStatus(state.lastJson) || rec.taskStatus
+      rec.pollLog.push({ at: Date.now(), status: rec.taskStatus || '' })
+    }
+  }
+
+  /** 可信响应（同 task、2xx、code=0）里的资源回显并进 targets；拒绝类同时登记泄漏名单。返回提取到的资源 id。 */
+  const adoptKlingAssetResource = (rec: VideoRecord, res: any): string => {
+    if (rec.kind === 'kling-voice-create') {
+      const v = klingAssetVoice(res)
+      if (v) {
+        const vid = klingAssetIdStr(v.voice_id)
+        if (vid) rec.targets.voiceId = vid
+        if (v.voice_name) rec.targets.resNameEcho = String(v.voice_name)
+        if (v.trial_url) rec.targets.resTrialUrlEcho = String(v.trial_url)
+        if (v.owned_by) rec.targets.resOwnedByEcho = String(v.owned_by)
+      }
+    } else {
+      const e = klingAssetElement(res)
+      if (e) {
+        const eid = klingAssetIdStr(e.element_id)
+        if (eid) rec.targets.elementId = eid
+        if (e.element_name) rec.targets.resNameEcho = String(e.element_name)
+        if (e.element_description != null) rec.targets.resDescEcho = String(e.element_description)
+        if (e.reference_type) rec.targets.resRefTypeEcho = String(e.reference_type)
+        const est = String(e.status ?? '').trim().toLowerCase()
+        if (est) rec.targets.resStatusEcho = est === 'succeed' ? 'succeeded' : est
+        if (e.owned_by) rec.targets.resOwnedByEcho = String(e.owned_by)
+        if (Array.isArray(e.tag_list)) {
+          rec.targets.resTagsEcho = e.tag_list.map((x: any) => klingAssetIdStr(x?.tag_id)).filter(Boolean).join(',')
+        }
+        const vi = e.element_voice_info
+        const viId = klingAssetIdStr(vi?.voice_id)
+        const viOwned = typeof vi?.owned_by === 'string' ? vi.owned_by.trim() : ''
+        if (viId) {
+          rec.targets.resVoiceIdEcho = viId
+          rec.targets.resVoiceInfoEcho = `${viId}${viOwned ? ` · ${viOwned}` : ''}`
+          const sentVoice = typeof rec.targets.wantElementVoiceId === 'string' && rec.targets.wantElementVoiceId ? rec.targets.wantElementVoiceId : null
+          const av = klingElementAutoVoiceId(rec.caseId, sentVoice, e)
+          if (av) rec.targets.autoVoiceId = av
+        } else if (vi && typeof vi === 'object') {
+          rec.targets.resVoiceInfoEcho = '返回 element_voice_info 但无 voice_id'
+        }
+      }
+    }
+    // 拒绝类：可信响应里出现过资源 id 就先进泄漏名单（任务后面失败/查询断了也要清理），「未被拒绝」再看任务真成功
+    const rid = res ? (klingAssetResourceId(res, rec.kind || '') || '') : ''
+    if (rec.expect === 'reject' && rid) {
+      if (rec.kind === 'kling-voice-create') rec.targets.leakedVoiceId = rid
+      else if (rec.kind === 'kling-element-create') {
+        rec.targets.leakedElementId = rid
+        if (rec.taskId) rec.targets.leakedElementTaskId = rec.taskId
+      }
+    }
+    return rid
+  }
+
+  /** 管理创建终态落地：task_result 回显读进 targets；拒绝类若意外成功，记 mgmtProduced + 泄漏资源待清理。resJson 是最近一次拿到 task_result 的响应（状态仍看 lastJson）。 */
+  const finalizeKlingAssetCreate = (c: VideoCase, rec: VideoRecord, lastJson: any, resJson: any) => {
+    const mismatch = typeof rec.targets.queryTaskIdMismatch === 'string' ? rec.targets.queryTaskIdMismatch : ''
+    // 最后一次单查 HTTP≥400、无 code 或 code≠0、或 task_id 对不上时正文不可信：状态不采信、task_result 不看（bestJson 兜底资源）
+    const lastCode = klingBusinessCode(lastJson)
+    if (rec.status < 400 && lastCode === 0 && !mismatch) rec.taskStatus = klingAssetStatus(lastJson) || rec.taskStatus
+    klingNoteRequestId(rec, lastJson)
+    const msg = klingAssetTaskMsg(lastJson)
+    if (msg) rec.error = msg
+    const failed = videoTaskFailed(rec.taskStatus || '')
+    const succeeded = videoTaskSucceeded(rec.taskStatus || '') && rec.status < 400
+    // 资源回显只从最近一次 2xx+code=0 且带 task_result 的响应取；没有就当没建出
+    const rid = adoptKlingAssetResource(rec, resJson)
+    if (mismatch) {
+      // 单查返回了别人的任务：状态不采信，但可信响应里已确认的资源（如创建响应）仍登记清理，记请求异常
+      rec.ok = false
+      rec.error = `单查返回的 task_id 与提交不一致：${mismatch}`
+      rec.checks = videoBuildChecks(rec)
+      return
+    }
+    if (failed) {
+      rec.ok = false
+      rec.error = msg || '任务失败'
+    } else if (succeeded) {
+      rec.ok = true
+      if (rec.expect === 'reject') {
+        // 拒绝用例真建出资源才算「未被拒绝」；任务 succeed 但查不到资源是请求异常
+        if (rid) {
+          rec.targets.mgmtProduced = true
+        } else {
+          rec.ok = false
+          rec.error = `已受理但未查到资源（查询 HTTP ${rec.status}）`
+        }
+      } else {
+        rec.error = null
+      }
+    } else {
+      rec.ok = false
+      rec.error = msg
+        || (rec.status >= 400 ? `已受理但未查到资源（查询 HTTP ${rec.status}）`
+          : lastCode == null ? '已受理但单查无业务码'
+            : lastCode !== 0 ? `已受理但单查业务失败（code ${lastCode}）`
+              : `轮询超时（${VIDEO_POLL_MAX_MS / 60000} 分钟）任务仍未结束`)
+    }
+    rec.checks = videoBuildChecks(rec)
+  }
+
+  const runKlingAssetCreate = async (c: VideoCase, ch: VideoChannel, apiKey: string, rec: VideoRecord, plan: VideoPlan) => {
+    rec.sentPreview = JSON.stringify(plan.body, null, 2)
+    const resp = await videoFetch(videoKlingUrl(ch.baseUrl, plan.endpoint), VIDEO_SUBMIT_TIMEOUT_MS, {
+      method: 'POST', headers: videoHeaders(apiKey), body: JSON.stringify(plan.body),
+    })
+    const text = await resp.text()
+    rec.status = resp.status
+    rec.respHeaders = Object.fromEntries(resp.headers.entries())
+    rec.rawSnippet = klingFormatBody(text)
+    const json = klingParseJson(text)
+    klingNoteRequestId(rec, json)
+    const code = klingBusinessCode(json)
+    if (code != null) rec.targets.klingCode = code
+    const echo = klingAssetExternalId(json)
+    if (echo) rec.targets.externalIdEcho = echo
+    const taskId = klingAssetTaskId(json)
+    if (resp.status >= 400 || !taskId) {
+      rec.ok = false
+      rec.error = klingFormatTaskError(json) || videoOpenApiError(json, resp.status, text) || '未返回任务 id'
+      rec.checks = videoBuildChecks(rec)
+      return
+    }
+    rec.taskId = taskId
+    rec.taskStatus = klingAssetStatus(json) || 'submitted'
+    rec.pollLog.push({ at: Date.now(), status: rec.taskStatus })
+
+    // 单查抛错（网络/超时）也要把已查到的资源落账——尤其拒绝类泄漏名单——再按请求异常记
+    const polled: { lastJson: any; bestJson: any; stopped: boolean } = { lastJson: json, bestJson: null, stopped: false }
+    try {
+      await pollKlingAsset(rec, c.kind, ch, apiKey, () => stopRef.current, polled)
+    } catch (e: any) {
+      finalizeKlingAssetCreate(c, rec, polled.lastJson, polled.bestJson)
+      rec.ok = false
+      rec.error = e?.message || String(e)
+      rec.checks = videoBuildChecks(rec)
+      return
+    }
+    if (polled.stopped) {
+      // 停止也要把已查到的资源落账（含拒绝类泄漏名单）；没到终态的任务记已停止
+      finalizeKlingAssetCreate(c, rec, polled.lastJson, polled.bestJson)
+      if (!videoTaskSucceeded(rec.taskStatus || '') && !rec.targets.queryTaskIdMismatch) {
+        rec.ok = false
+        rec.error = '已停止轮询'
+        rec.checks = videoBuildChecks(rec)
+      }
+      return
+    }
+    finalizeKlingAssetCreate(c, rec, polled.lastJson, polled.bestJson)
+    // 成功后再按 external_task_id 复查一次：task_id 与资源 id 都要对得上
+    if (!stopRef.current && videoTaskSucceeded(rec.taskStatus || '') && typeof rec.targets.externalTaskId === 'string' && rec.targets.externalTaskId) {
+      try {
+        const qUrl = videoKlingUrl(ch.baseUrl, klingAssetQueryEndpoint(c.kind, rec.targets.externalTaskId))
+        const q = await videoFetch(qUrl, VIDEO_REQUEST_TIMEOUT_MS, { headers: { Authorization: `Bearer ${apiKey}` } })
+        const qJson = klingParseJson(await q.text())
+        rec.targets.externalQueryHttp = q.status
+        const qCode = klingBusinessCode(qJson)
+        if (qCode != null) rec.targets.externalQueryCode = qCode
+        const qTaskId = klingAssetTaskId(qJson)
+        if (qTaskId) rec.targets.externalQueryTaskId = qTaskId
+        const qExt = klingAssetExternalId(qJson)
+        if (qExt) rec.targets.externalQueryExternalId = qExt
+        const qRes = klingAssetResourceId(qJson, c.kind)
+        if (qRes) rec.targets.externalQueryResId = qRes
+        // 复查 2xx+code=0 且 task_id 对得上提交：拒绝类任务显示 succeed 又建出了资源就记「未被拒绝」。
+        // 外查正文一律不回写回显/槽位；task_id 路径没拿到资源时，这个 id 只登记清理
+        // （externalOnly* → 会话泄漏名单），校验仍按 task_id 路径的真实结果判
+        if (q.status >= 200 && q.status < 300 && qCode === 0 && qTaskId === rec.taskId) {
+          const curResId = rec.expect === 'reject'
+            ? (c.kind === 'kling-voice-create' ? rec.targets.leakedVoiceId : rec.targets.leakedElementId)
+            : (c.kind === 'kling-voice-create' ? rec.targets.voiceId : rec.targets.elementId)
+          if (qRes && !curResId) rec.targets[c.kind === 'kling-voice-create' ? 'externalOnlyVoiceId' : 'externalOnlyElementId'] = qRes
+          if (rec.expect === 'reject' && qRes && videoTaskSucceeded(klingAssetStatus(qJson))) {
+            rec.targets.mgmtProduced = true
+            rec.ok = true
+            rec.error = null
+          }
+        }
+        rec.pollLog.push({ at: Date.now(), status: `external_task_ids HTTP ${q.status}` })
+      } catch (e: any) {
+        rec.pollLog.push({ at: Date.now(), status: `external_task_ids ${e?.message || '失败'}` })
+      }
+      rec.checks = videoBuildChecks(rec)
+    }
+  }
+
+  const runKlingAssetList = async (c: VideoCase, ch: VideoChannel, apiKey: string, rec: VideoRecord, plan: VideoPlan) => {
+    rec.sentPreview = JSON.stringify(plan.body, null, 2)
+    const resp = await videoFetch(videoKlingUrl(ch.baseUrl, plan.endpoint), VIDEO_REQUEST_TIMEOUT_MS, {
+      method: 'GET', headers: { Authorization: `Bearer ${apiKey}` },
+    })
+    const text = await resp.text()
+    rec.status = resp.status
+    rec.respHeaders = Object.fromEntries(resp.headers.entries())
+    rec.rawSnippet = klingFormatBody(text)
+    const json = klingParseJson(text)
+    klingNoteRequestId(rec, json)
+    const code = klingBusinessCode(json)
+    if (code != null) rec.targets.klingCode = code
+    const items = klingAssetListItems(json)
+    if (items) {
+      rec.targets.listRows = items.length
+      if (c.kind === 'kling-voice-list' || c.kind === 'kling-element-list') {
+        const want = (typeof rec.targets.findTaskIds === 'string' ? rec.targets.findTaskIds : '').split(',').filter(Boolean)
+        if (want.length) {
+          const have = new Set(items.map((it: any) => klingAssetIdStr(it?.task_id)).filter(Boolean))
+          const missed = want.filter(id => !have.has(id))
+          if (missed.length) rec.targets.listMissed = missed.join(',')
+        }
+      } else {
+        const presets = klingAssetPresets(json)
+        rec.targets.presetHasOwned = presets.hasOwned
+        if (c.kind === 'kling-voice-presets' && resp.status >= 200 && resp.status < 300 && code === 0 && presets.firstId) rec.targets.presetVoiceId = presets.firstId
+      }
+    }
+    rec.ok = !stopRef.current && resp.status < 400 && (code == null || code === 0)
+    rec.error = rec.ok ? null : (klingFormatTaskError(json) || videoOpenApiError(json, resp.status, text) || `HTTP ${resp.status}`)
+    rec.checks = videoBuildChecks(rec)
+  }
+
+  const runKlingAssetDelete = async (c: VideoCase, ch: VideoChannel, apiKey: string, rec: VideoRecord, plan: VideoPlan) => {
+    const isVoice = c.kind === 'kling-delete-voices'
+    const path = isVoice ? KLING_VOICE_DELETE_PATH : KLING_ELEMENT_DELETE_PATH
+    const key = isVoice ? 'voice_id' : 'element_id'
+    const editedResId = c.editedPreview != null ? klingAssetIdStr(plan.body?.[key]) : null
+    const items = klingDeleteSendItems(rec.targets, editedResId)
+    if (!items.length) {
+      rec.ok = true
+      rec.error = null
+      rec.checks = videoBuildChecks(rec)
+      return
+    }
+    // 实际发出去的名单写回 targets：校验按真实发送项核；手改成了某个 id 时名单也随之收窄
+    rec.targets.delItems = JSON.stringify(items)
+    delete rec.targets.delNothing
+    rec.sentPreview = JSON.stringify(items.map(i => ({ [key]: i.resId })), null, 2)
+    const snippets: string[] = []
+    const okIds: string[] = []
+    let stopped = false
+    let reqErrs = 0
+    for (const item of items) {
+      if (stopRef.current) { stopped = true; break }
+      try {
+        const resp = await videoFetch(videoKlingUrl(ch.baseUrl, path), VIDEO_REQUEST_TIMEOUT_MS, {
+          method: 'POST', headers: videoHeaders(apiKey), body: JSON.stringify({ [key]: item.resId }),
+        })
+        const text = await resp.text()
+        snippets.push(klingFormatBody(text))
+        rec.status = resp.status
+        rec.respHeaders = Object.fromEntries(resp.headers.entries())
+        const json = klingParseJson(text)
+        klingNoteRequestId(rec, json)
+        const code = klingBusinessCode(json)
+        if (resp.status >= 500) reqErrs += 1
+        let st = ''
+        let qhttp = 0
+        let qcode: number | null = null
+        // 元素删除后按创建 task_id 单查，要求 2xx + code=0 且 task_result.elements 里该 element_id 的 status=deleted；
+        // 网关停删是异步的：最多复查 6 次（立即一次，之后每 5s），记最后一次查到的状态
+        if (code === 0 && !isVoice && item.taskId && !stopRef.current) {
+          for (let attempt = 0; attempt < 6 && st !== 'deleted' && !stopRef.current; attempt++) {
+            if (attempt) {
+              await sleep(VIDEO_POLL_MS)
+              if (stopRef.current) break
+            }
+            try {
+              const q = await videoFetch(videoKlingUrl(ch.baseUrl, klingElementQueryEndpoint(item.taskId)), VIDEO_REQUEST_TIMEOUT_MS, { headers: { Authorization: `Bearer ${apiKey}` } })
+              qhttp = q.status
+              const qJson = klingParseJson(await q.text())
+              qcode = klingBusinessCode(qJson)
+              const match = klingAssetElements(qJson).find(e => klingAssetIdStr(e?.element_id) === item.resId)
+              if (q.status >= 200 && q.status < 300 && qcode === 0 && match) {
+                const s = String(match.status ?? '').trim().toLowerCase()
+                st = s === 'succeed' ? 'succeeded' : s
+              }
+            } catch (e: any) {
+              rec.pollLog.push({ at: Date.now(), status: `复查 ${item.resId} ${e?.message || '失败'}` })
+            }
+          }
+        }
+        rec.targets[`del:${item.resId}`] = JSON.stringify({ http: resp.status, code, st, qhttp, qcode })
+        rec.pollLog.push({ at: Date.now(), status: `删除 ${item.resId} · HTTP ${resp.status} · code ${code == null ? '无' : code}${st ? ` · ${st}` : ''}` })
+        rec.pollCount += 1
+        if (code === 0 && (isVoice || !item.taskId || st === 'deleted')) okIds.push(item.resId)
+      } catch (e: any) {
+        reqErrs += 1
+        rec.targets[`del:${item.resId}`] = JSON.stringify({ http: 0, code: null, st: '' })
+        snippets.push(e?.message || '请求失败')
+        rec.pollLog.push({ at: Date.now(), status: `删除 ${item.resId} · ${e?.message || '失败'}` })
+      }
+    }
+    rec.rawSnippet = snippets.join('\n\n')
+    rec.targets.deletedIds = okIds.join(',')
+    if (stopped) {
+      rec.ok = false
+      rec.error = '已停止'
+    } else if (reqErrs) {
+      // http 0 或 5xx：记请求错误，「↻ 重试错误」能捡起重跑；4xx / code≠0 / 未复查到 deleted 走校验红
+      rec.ok = false
+      rec.error = `${reqErrs} 个删除请求失败（网络 / 5xx）`
+    } else {
+      rec.ok = items.every(i => typeof rec.targets[`del:${i.resId}`] === 'string')
+      if (!rec.ok) rec.error = '存在未执行的删除请求'
+      else if (okIds.length !== items.length) rec.error = `${items.length - okIds.length} 个删除未成功`
+    }
+    rec.checks = videoBuildChecks(rec)
+  }
+
+  const runKlingAsset = async (c: VideoCase, ch: VideoChannel, apiKey: string, rec: VideoRecord, plan: VideoPlan) => {
+    if (c.kind === 'kling-voice-create' || c.kind === 'kling-element-create') {
+      await runKlingAssetCreate(c, ch, apiKey, rec, plan)
+      return
+    }
+    if (klingIsDeleteKind(c.kind)) {
+      await runKlingAssetDelete(c, ch, apiKey, rec, plan)
+      return
+    }
+    await runKlingAssetList(c, ch, apiKey, rec, plan)
   }
 
   const applyOmniOutput = async (rec: VideoRecord, video: { uri?: string; data?: string; mime: string } | null, ch: VideoChannel, apiKey: string) => {
@@ -2355,6 +2828,13 @@ function VideoApiTestTool() {
     rememberSeedanceDraft(next)
     const owner = channelsRef.current.find(x => x.name === next.channelName)
     if (owner) rememberMinimaxSource(next, owner.id)
+    if (owner && videoApiTypeOf(next.apiType) === 'kling' && next.runId && next.runId === currentRunIdRef.current) {
+      klingSessionRef.current = klingSessionApply(klingSessionRef.current, next, owner.id, next.runId, klingChannelSig(owner))
+      if (klingSessionRef.current) {
+        next.targets.klingSession = JSON.stringify(klingSessionRef.current)
+        next.targets.klingSessionAt = Date.now()
+      }
+    }
     replaceRecord(next)
     if (!cancelled) {
       const st = next.taskStatus || ''
@@ -2473,6 +2953,8 @@ function VideoApiTestTool() {
     const ch = channelsRef.current.find(x => x.id === activeChId)
     if (!ch) { toastShow('请先在「渠道管理」添加并选择渠道'); return }
     const m = model.trim() || videoDefaultModelFor(apiType)
+    // 运行中途切到 Flash：列表重建被挡住时残留的隐藏用例仍可能被手动单跑，这里再拦一次
+    if (apiType === 'kling' && klingFlashHides(c.id) && klingIsFlash(m)) { toastShow('精确 Flash 不支持此用例'); return }
     const apiKey = await decryptLlmApiKey(ch.apiKeyEnc)
     if (!apiKey) { toastShow('渠道 API Key 无效，请重新编辑保存'); return }
     if (!currentRunIdRef.current) currentRunIdRef.current = videoUid()
@@ -2511,6 +2993,15 @@ function VideoApiTestTool() {
     if (!rec.checks.length) rec.checks = videoBuildChecks(rec)
     rec.ok = videoSettleOk(rec)
     if (apiType === 'minimax') rememberMinimaxSource(rec, ch.id)
+    // 只并进自己批次的会话：迟到的单跑结果 runId 对不上时不能混进新批
+    if (apiType === 'kling' && rec.runId != null && rec.runId === currentRunIdRef.current) {
+      klingSessionRef.current = klingSessionApply(klingSessionRef.current, rec, ch.id, rec.runId, klingChannelSig(ch))
+      // 会话快照写进记录 targets：还原批次时不用重放全部记录，也不丢泄漏名单
+      if (klingSessionRef.current) {
+        rec.targets.klingSession = JSON.stringify(klingSessionRef.current)
+        rec.targets.klingSessionAt = Date.now()
+      }
+    }
     c.status = videoCaseStatus(rec)
     c.result = rec
     await persistRecord(rec)
@@ -2518,12 +3009,13 @@ function VideoApiTestTool() {
   }
 
   const resetRun = () => {
-    setCases(cs => cs.map(c => ({ ...c, status: 'idle' as const, result: null })))
+    setCases(cs => cs.map(c => ({ ...c, status: 'idle' as const, result: null, editedPreview: klingIsDeleteKind(c.kind) ? null : c.editedPreview })))
     currentRunIdRef.current = null
     assetsRef.current = { groupId: null }
     omniSessionRef.current = { lastInteractionId: null }
     seedanceSessionRef.current = { draft: null }
     minimaxSessionRef.current = null
+    klingSessionRef.current = null
     omniMediaCacheRef.current = new Map()
     revokeOmniBlobs()
     setRestoredFrom(null)
@@ -2531,13 +3023,17 @@ function VideoApiTestTool() {
 
   const runList = async (list: VideoCase[]) => {
     if (running) { toastShow('已有运行中'); return }
+    // 新一批 runId：所有删除用例的手改预览都不能带着上一批会话的 id 一起跑（不只本次勾选的）
+    videoClearKlingDeleteEdits(casesRef.current)
     const ordered = videoRetrySort(list)
+    setCases(cs => [...cs])
     setRunning(true)
     currentRunIdRef.current = videoUid()
     assetsRef.current = { groupId: null }
     omniSessionRef.current = { lastInteractionId: null }
     seedanceSessionRef.current = { draft: null }
     minimaxSessionRef.current = null
+    klingSessionRef.current = null
     setRestoredFrom(null)
     stopRef.current = false
     try {
@@ -2557,7 +3053,7 @@ function VideoApiTestTool() {
   /** 只重跑已勾选的请求失败用例，留在当前批：能查的只查，其余整单重提 */
   const runErrorRetries = async () => {
     if (running) { toastShow('已有运行中'); return }
-    const list = videoRetryTargets(casesRef.current)
+    const list = videoRetryWithCleanup(videoRetryTargets(casesRef.current), casesRef.current)
     if (!list.length) { toastShow('请先勾选请求失败的用例'); return }
     setRunning(true)
     stopRef.current = false
@@ -2723,7 +3219,7 @@ function VideoApiTestTool() {
       <div className="flex flex-col gap-2">
         {[
           ['响应头', JSON.stringify(r.respHeaders || {}, null, 2), false],
-          ['响应体', videoFormatBody(r.rawSnippet || ''), false],
+          ['响应体', klingFormatBody(r.rawSnippet || ''), false],
           ['已发送的请求体', r.sentPreview || '', true],
         ].map(([label, body, isReq]) => (
           <details key={label as string} open={isReq ? opts.defaultOpenReq : undefined} className="rounded-xl overflow-hidden" style={{ border: '1px solid var(--border)' }}>
@@ -2742,7 +3238,9 @@ function VideoApiTestTool() {
       : apiType === 'minimax'
         ? minimaxPlanFor(c.def, m, activeChId ?? '', prompt, urls)
         : apiType === 'kling'
-          ? klingBuildPlan(c.def, m, prompt, urls)
+          ? klingIsAssetKind(c.kind)
+            ? klingAssetBuildPlan(c.def, m, prompt, urls, klingBoundSession(klingSessionRef.current, activeChId ?? '', currentRunIdRef.current, klingChannelSig(channelsRef.current.find(x => x.id === activeChId) ?? {})))
+            : klingBuildPlan(c.def, m, prompt, urls)
           : videoBuildPlan(c.def, m, prompt, urls, testMaterials, assetsRef.current, seedanceSessionRef.current.draft)
     const preview = !c.expanded && apiType === 'google-omni'
       ? ''
@@ -2760,6 +3258,7 @@ function VideoApiTestTool() {
             <div className="flex items-center gap-2 text-sm font-semibold flex-wrap" style={{ color: 'var(--text)' }}>
               <span>{c.name}</span>
               {c.kind.startsWith('material') && <Badge>素材</Badge>}
+              {klingIsManagementKind(c.kind) && <Badge>管理</Badge>}
               {expect === 'reject' && <Badge color="warn">预期拒绝</Badge>}
               {expect === 'unsupported' && <Badge>预期不支持</Badge>}
               {expect === 'unverified' && <Badge color="warn">待核实</Badge>}
@@ -2808,9 +3307,12 @@ function VideoApiTestTool() {
     omniSessionRef.current = { lastInteractionId: null }
     seedanceSessionRef.current = { draft: null }
     minimaxSessionRef.current = null
+    klingSessionRef.current = null
     currentRunIdRef.current = batch.id.startsWith('legacy:') ? null : batch.id
     omniMediaCacheRef.current = new Map()
     assetsRef.current = batchApi === 'seedance' ? videoMaterialAssetsFromRecords(batch.records) : { groupId: null }
+    let snapOwner: VideoChannel | null = null
+    let snapRec: VideoRecord | null = null
     if (batchApi === 'google-omni') {
       const last = [...batch.records]
         .filter(r => r.ok && r.taskId && (r.expect ?? 'success') === 'success')
@@ -2824,8 +3326,74 @@ function VideoApiTestTool() {
       const srcRec = [...batch.records].filter(r => r.caseId === 'minimax:t2v-768p').sort((a, b) => a.time - b.time).at(-1)
       const owner = srcRec ? channelsRef.current.find(x => x.name === srcRec.channelName) : undefined
       if (srcRec && owner) rememberMinimaxSource(srcRec, owner.id)
+    } else if (batchApi === 'kling' && currentRunIdRef.current) {
+      const runId: string = currentRunIdRef.current
+      // 优先用记录里留下的会话快照还原（最新一条带快照、渠道还在的记录）；
+      // 没有快照才按记录重放，且只放和该渠道同渠道的记录，避免跨渠道串资源
+      const klingRecs = batch.records.filter(r => videoApiTypeOf(r.apiType) === 'kling')
+      let snap: KlingSession | null = null
+      // 快照绑定的渠道已被删/重建：不能落到同名渠道上，整段还原放弃（清理随之显示无资源）
+      let snapChannelGone = false
+      const snapAt = (r: VideoRecord) => (typeof r.targets?.klingSessionAt === 'number' ? r.targets.klingSessionAt : r.time + (r.durationMs || 0))
+      // 快照按写入时间（klingSessionAt，缺省退回完成时间）倒序选最新；seq 只在同快照时间且同渠道指纹的快照之间决胜
+      const cands: { r: VideoRecord; raw: string; chId: string; sig: string; seq: number; at: number; end: number }[] = []
+      for (const r of klingRecs) {
+        const raw = typeof r.targets?.klingSession === 'string' ? r.targets.klingSession : ''
+        if (!raw) continue
+        let chId = ''
+        let sig = ''
+        let seq = -1
+        try {
+          const v = JSON.parse(raw)
+          chId = typeof v?.channelId === 'string' ? v.channelId : ''
+          sig = typeof v?.channelSig === 'string' ? v.channelSig : ''
+          seq = typeof v?.seq === 'number' && Number.isFinite(v.seq) ? v.seq : -1
+        } catch { /* klingSessionFromSnapshot 会再判 */ }
+        cands.push({ r, raw, chId, sig, seq, at: snapAt(r), end: r.time + (r.durationMs || 0) })
+      }
+      cands.sort((a, b) => {
+        if (b.at !== a.at) return b.at - a.at
+        // 同一写入时间且同一渠道指纹：seq 先于完成时间决胜（不同渠道的快照 seq 没有可比性）
+        if (a.sig === b.sig && b.seq !== a.seq) return b.seq - a.seq
+        return b.end - a.end
+      })
+      for (const { r, raw, chId: snapChId } of cands) {
+        if (snapChId && !channelsRef.current.some(x => x.id === snapChId)) { snapChannelGone = true; break }
+        // 渠道名可能重复：快照带 channelId 只按 id 找；没带才按渠道名匹配
+        const owner = snapChId
+          ? channelsRef.current.find(x => x.id === snapChId)
+          : channelsRef.current.find(x => x.name === r.channelName)
+        if (!owner) continue
+        snap = klingSessionFromSnapshot(raw, owner.id, runId)
+        // 渠道还在但配置变了（baseUrl/key 对不上快照指纹）或旧快照没指纹：都不绑定、不回放
+        if (snap && (!snap.channelSig || snap.channelSig !== klingChannelSig(owner))) { snap = null; snapChannelGone = true; break }
+        if (snap) { snapOwner = owner; snapRec = r; break }
+      }
+      if (snap && snapOwner) {
+        let s: KlingSession = snap
+        // 快照之后才跑完的记录没有快照字段：同渠道、完成时间在快照之后的按时间补放，资源不丢
+        const at = snapRec ? snapAt(snapRec) : 0
+        const sig = klingChannelSig(snapOwner)
+        for (const r of klingRecs
+          .filter(x => x.channelName === snapRec?.channelName && typeof x.targets?.klingSessionAt !== 'number' && x.time + (x.durationMs || 0) > at)
+          .sort((a, b) => (a.time + (a.durationMs || 0)) - (b.time + (b.durationMs || 0)))) {
+          s = klingSessionApply(s, r, snapOwner.id, runId, sig) ?? s
+        }
+        klingSessionRef.current = s
+      } else if (!snapChannelGone) {
+        const anchor = [...klingRecs].sort((a, b) => b.time - a.time).find(r => channelsRef.current.some(x => x.name === r.channelName))
+        const ownerCh = anchor ? channelsRef.current.find(x => x.name === anchor.channelName) : undefined
+        const ownerId = ownerCh?.id ?? ''
+        const sig = klingChannelSig(ownerCh ?? {})
+        let s = klingSessionEmpty(ownerId, runId, sig)
+        for (const r of klingRecs.filter(r => r.channelName === anchor?.channelName).sort((a, b) => a.time - b.time)) {
+          s = klingSessionApply(s, r, ownerId, runId, sig) ?? s
+        }
+        klingSessionRef.current = s
+      }
     }
     const nextCases = videoBuildCases(batchApi === 'seedance' && batch.records.some(r => r.testMaterials), batchApi, batch.models[0] || '')
+    videoClearKlingDeleteEdits(nextCases)
     const byName = new Map(batch.records.map(r => [r.caseName, r]))
     const byId = new Map(batch.records.filter(r => r.caseId).map(r => [r.caseId!, r]))
     let restored = 0
@@ -2846,7 +3414,7 @@ function VideoApiTestTool() {
     const ownPrompt = (r: VideoRecord) => nextCases.some(c => (c.id === r.caseId || c.name === r.caseName) && c.def.prompt)
     const generic = batch.records.find(r => r.prompt && !ownPrompt(r))
     if (generic?.prompt) setPrompt(generic.prompt)
-    const ch = channelsRef.current.find(x => x.name === batch.channelName)
+    const ch = snapOwner ?? channelsRef.current.find(x => x.name === batch.channelName)
     if (ch) setActiveChId(ch.id)
     setRestoredFrom({ time: batch.endAt, count: restored })
     setPane('test')
@@ -2959,6 +3527,48 @@ function VideoApiTestTool() {
           )}
         </div>
       </Card>
+      {apiType === 'kling' && (
+        <Card>
+          <p className="text-sm font-bold mb-3" style={{ color: 'var(--text)' }}>主体 / 音色素材 <span className="text-xs font-normal" style={{ color: 'var(--t3)' }}>仅 Kling，空值则不发送依赖它的用例</span></p>
+          <p className="text-[11px] mb-3 -mt-1.5" style={{ color: 'var(--t3)' }}>
+            主体正面 / 侧面 / 背面给「主体 · 多图（小猪）」，refer 至少 1 张；人像三个槽位给「主体 · 多图 · 绑音色」，默认空；主体视频给「主体 · 视频」；音色音频给音色创建与超名拒绝用例。链接由可灵服务端拉取，需公网可匿名访问。
+          </p>
+          <div className="flex flex-col gap-3">
+            <div data-testid="videotest-kling-element-front">
+              <Label className="block mb-1.5">主体正面</Label>
+              <CustomInput value={urls.elementFront} onChange={v => setUrls(u => ({ ...u, elementFront: v }))} placeholder="https://…" />
+            </div>
+            <div data-testid="videotest-kling-element-side">
+              <Label className="block mb-1.5">主体侧面</Label>
+              <CustomInput value={urls.elementSide} onChange={v => setUrls(u => ({ ...u, elementSide: v }))} placeholder="https://…" />
+            </div>
+            <div data-testid="videotest-kling-element-back">
+              <Label className="block mb-1.5">主体背面</Label>
+              <CustomInput value={urls.elementBack} onChange={v => setUrls(u => ({ ...u, elementBack: v }))} placeholder="https://…" />
+            </div>
+            <div data-testid="videotest-kling-person-front">
+              <Label className="block mb-1.5">人像正面</Label>
+              <CustomInput value={urls.personFront} onChange={v => setUrls(u => ({ ...u, personFront: v }))} placeholder="https://…（默认空）" />
+            </div>
+            <div data-testid="videotest-kling-person-other1">
+              <Label className="block mb-1.5">人像其他角度 1</Label>
+              <CustomInput value={urls.personOther1} onChange={v => setUrls(u => ({ ...u, personOther1: v }))} placeholder="https://…（默认空）" />
+            </div>
+            <div data-testid="videotest-kling-person-other2">
+              <Label className="block mb-1.5">人像其他角度 2</Label>
+              <CustomInput value={urls.personOther2} onChange={v => setUrls(u => ({ ...u, personOther2: v }))} placeholder="https://…（默认空）" />
+            </div>
+            <div data-testid="videotest-kling-element-video">
+              <Label className="block mb-1.5">主体视频</Label>
+              <CustomInput value={urls.elementVideo} onChange={v => setUrls(u => ({ ...u, elementVideo: v }))} placeholder="https://…" />
+            </div>
+            <div data-testid="videotest-kling-voice-audio">
+              <Label className="block mb-1.5">音色音频</Label>
+              <CustomInput value={urls.voiceAudio} onChange={v => setUrls(u => ({ ...u, voiceAudio: v }))} placeholder="https://…" />
+            </div>
+          </div>
+        </Card>
+      )}
     </div>
   )
 
