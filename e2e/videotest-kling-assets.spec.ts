@@ -16,9 +16,6 @@ const EV_TASK_ID = 'evtask-1'
 const EV_ELEMENT_ID = '2233445566778899'
 const LEAK_TASK_ID = 'leak-task'
 const LEAK_ELEMENT_ID = 'leak-el-1'
-const LEAK_VOICE_TASK_ID = 'leak-voice-task'
-const LEAK_VOICE_ID = 'leak-voice-1'
-const NOCODE_TASK_ID = 'nocode-task'
 const REJ4_TASK_ID = 'rej-4-task'
 const DESC_TASK_ID = 'desc-task'
 const CODE_TASK_ID = 'code-task'
@@ -41,9 +38,7 @@ const FLASH_HIDDEN = [
   '全能参考 · 视频主体',
   '全能参考 · 自定义音色',
   '全能参考 · 官方音色',
-  '拒绝 · 音色同传 voice_url 与 video_id',
   '拒绝 · 音色两者都不传',
-  '拒绝 · 音色用 4.0 成片 video_id',
   '拒绝 · 音色名 21 字',
   '拒绝 · audio=original 加音色',
 ]
@@ -120,7 +115,6 @@ test('Kling 主体/音色管理链路：创建 → 引用 → 删除串行通过
   let evExtId = ''
   let evName = ''
   let leakExtId = ''
-  let leakVoiceExtId = ''
   let videoExtId = ''
   const deletedElements = new Set<string>()
   const deleteRechecks = new Map<string, number>()
@@ -154,27 +148,14 @@ test('Kling 主体/音色管理链路：创建 → 引用 → 删除串行通过
           })
           return
         }
-        // 「拒绝 · 同传 voice_url 与 video_id」：单查回 200 但没带业务 code（body 里有 failed 状态）→ 不可信
-        if (qid === NOCODE_TASK_ID) {
-          await fulfillCors(route, {
-            status: 200,
-            body: `{"message":"SUCCEED","request_id":"req-nc","data":{"task_id":"${NOCODE_TASK_ID}","task_status":"failed"}}`,
-          })
-          return
-        }
-        const isLeakVoice = qid === LEAK_VOICE_TASK_ID || qid === leakVoiceExtId
         const isMainVoice = qid === VOICE_TASK_ID || qid === voiceExtId
-        if (!isLeakVoice && !isMainVoice) {
+        if (!isMainVoice) {
           await fulfillCors(route, { status: 404, body: JSON.stringify({ code: 404, message: 'not found', request_id: 'req-v404' }) })
           return
         }
-        const vTaskId = isLeakVoice ? LEAK_VOICE_TASK_ID : VOICE_TASK_ID
-        const vId = isLeakVoice ? LEAK_VOICE_ID : VOICE_ID
-        const vName = isLeakVoice ? 'leak-voice' : voiceName
-        const vExt = isLeakVoice ? leakVoiceExtId : voiceExtId
         await fulfillCors(route, {
           status: 200,
-          body: `{"code":0,"message":"SUCCEED","request_id":"req-vq","data":{"task_id":"${vTaskId}","task_status":"succeed","task_info":{"external_task_id":"${vExt}"},"task_result":{"voices":[{"voice_id":"${vId}","voice_name":"${vName}","trial_url":"https://cdn.example/voice.mp3","owned_by":"user"}]}}}`,
+          body: `{"code":0,"message":"SUCCEED","request_id":"req-vq","data":{"task_id":"${VOICE_TASK_ID}","task_status":"succeed","task_info":{"external_task_id":"${voiceExtId}"},"task_result":{"voices":[{"voice_id":"${VOICE_ID}","voice_name":"${voiceName}","trial_url":"https://cdn.example/voice.mp3","owned_by":"user"}]}}}`,
         })
         return
       }
@@ -286,32 +267,23 @@ test('Kling 主体/音色管理链路：创建 → 引用 → 删除串行通过
         })
         return
       }
-      // 「拒绝 · 同传」body 里 video_id 填占位 '1'：受理了，但单查响应不带业务 code
-      const isNoCode = String(body?.video_id || '') === '1'
-      // 带 video_id 的是拒绝用例：网关仍受理，查询返回泄漏出的另一个 voice_id
-      const isLeakVoice = !!body?.video_id && !isNoCode
       // 音色名超 20 字的拒绝用例：受理但走 code-task，不覆盖主音色的 extId/名字捕获
-      const isLongName = !isLeakVoice && !isNoCode && String(body?.voice_name || '').length > 20
-      if (isLeakVoice) leakVoiceExtId = String(body?.external_task_id || '')
-      else if (!isLongName && !isNoCode) {
+      const isLongName = String(body?.voice_name || '').length > 20
+      if (!isLongName) {
         voiceExtId = String(body?.external_task_id || '')
         voiceName = String(body?.voice_name || '')
       }
-      // 创建即返回终态：正常音色响应里直接带 task_result（仍要按 task_id 单查一次），泄漏的靠单查拿 id
+      // 创建即返回终态：正常音色响应里直接带 task_result（仍要按 task_id 单查一次）
       await fulfillCors(route, {
         status: 200,
         body: JSON.stringify({
           code: 0, message: 'SUCCEED', request_id: 'req-vc',
-          data: isNoCode
-            ? { task_id: NOCODE_TASK_ID, task_status: 'submitted', task_info: { external_task_id: String(body?.external_task_id || '') } }
-            : isLeakVoice
-              ? { task_id: LEAK_VOICE_TASK_ID, task_status: 'succeed', task_info: { external_task_id: String(body?.external_task_id || '') } }
-              : isLongName
-                ? { task_id: CODE_TASK_ID, task_status: 'submitted', task_info: { external_task_id: String(body?.external_task_id || '') } }
-                : {
-                task_id: VOICE_TASK_ID, task_status: 'succeed', task_info: { external_task_id: String(body?.external_task_id || '') },
-                task_result: { voices: [{ voice_id: VOICE_ID, voice_name: String(body?.voice_name || ''), trial_url: 'https://cdn.example/voice.mp3', owned_by: 'user' }] },
-              },
+          data: isLongName
+            ? { task_id: CODE_TASK_ID, task_status: 'submitted', task_info: { external_task_id: String(body?.external_task_id || '') } }
+            : {
+              task_id: VOICE_TASK_ID, task_status: 'succeed', task_info: { external_task_id: String(body?.external_task_id || '') },
+              task_result: { voices: [{ voice_id: VOICE_ID, voice_name: String(body?.voice_name || ''), trial_url: 'https://cdn.example/voice.mp3', owned_by: 'user' }] },
+            },
         }),
       })
       return
@@ -426,13 +398,6 @@ test('Kling 主体/音色管理链路：创建 → 引用 → 删除串行通过
   await expect(codeRow.getByText('✓ 已拒绝')).toHaveCount(0)
   await expect(codeRow.getByText('✕ 未被拒绝')).toHaveCount(0)
 
-  // 拒绝 · 音色同传 voice_url 与 video_id：受理了，单查 200 但没带业务 code（body 里写着 failed）→ 不可信，记请求异常
-  await runNamedCase(page, '拒绝 · 音色同传 voice_url 与 video_id')
-  const noCodeRow = page.locator('[data-case-name="拒绝 · 音色同传 voice_url 与 video_id"]')
-  await expect(noCodeRow.getByText(/已受理但单查无业务码/).first()).toBeVisible({ timeout: 30_000 })
-  await expect(noCodeRow.getByText('✓ 已拒绝')).toHaveCount(0)
-  await expect(noCodeRow.getByText('✕ 未被拒绝')).toHaveCount(0)
-
   // 主体 · 多图（小猪）
   await runNamedCase(page, '主体 · 多图（小猪）')
   await expect(page.locator('[data-case-name="主体 · 多图（小猪）"]').getByText(/✓ 通过/)).toBeVisible({ timeout: 30_000 })
@@ -476,16 +441,9 @@ test('Kling 主体/音色管理链路：创建 → 引用 → 删除串行通过
   expect(omniRejPost?.body.settings).toEqual({ resolution: '720p', aspect_ratio: 'adaptive', duration: 5, audio: 'original' })
   expect(omniRejPost?.body.contents.map((c: { type: string }) => c.type)).toEqual(['prompt', 'feature_video', 'voice'])
 
-  // 文生 · 720p：查询里 18 位裸整数成片 id 进会话，给「拒绝 · 音色用 4.0 成片 video_id」取数
+  // 文生 · 720p：查询响应里 outputs[type=video].id 用 18 位裸整数，验证不丢精度
   await runNamedCase(page, '文生 · 720p · 16:9 · 5s')
   await expect(page.locator('[data-case-name="文生 · 720p · 16:9 · 5s"]').getByText(/✓ 通过/)).toBeVisible({ timeout: 30_000 })
-
-  // 拒绝 · 音色用 4.0 成片 video_id：发出去的 video_id 必须是字符串、不丢精度
-  await runNamedCase(page, '拒绝 · 音色用 4.0 成片 video_id')
-  await expect(page.locator('[data-case-name="拒绝 · 音色用 4.0 成片 video_id"]').getByText('✕ 未被拒绝')).toBeVisible({ timeout: 15_000 })
-  const outVoicePost = posts.find(item => item.body?.video_id === VIDEO_OUTPUT_ID)
-  expect(outVoicePost).toBeTruthy()
-  expect(typeof outVoicePost?.body.video_id).toBe('string')
 
   // 主体 · 视频：video_refer + 左栏主体视频；element_voice_info 的非官方音色进会话清理名单
   await runNamedCase(page, '主体 · 视频')
@@ -530,7 +488,7 @@ test('Kling 主体/音色管理链路：创建 → 引用 → 删除串行通过
   await runNamedCase(page, '清理 · 删除音色')
   await expect(page.locator('[data-case-name="清理 · 删除音色"]').getByText(/✓ 通过/)).toBeVisible({ timeout: 30_000 })
   const delVoiceIds = deleted.filter(item => new URL(item.url).pathname === '/kling/v1/general/delete-voices').map(item => item.body.voice_id)
-  expect(delVoiceIds).toEqual([VOICE_ID, AUTO_VOICE_ID, LEAK_VOICE_ID])
+  expect(delVoiceIds).toEqual([VOICE_ID, AUTO_VOICE_ID])
 })
 
 test('Kling 管理用例在 Flash 下整批隐藏、删除音色仍在；切 Seedance 隐藏素材槽位', async ({ page }) => {

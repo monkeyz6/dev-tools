@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { imgCountGifFrames, imgGptImageChecks, imgGptImageFamily, imgGptPriceModel, imgGptQualityRejected, imgParseOpenAiEcho, imgPickPriceModel } from './gpt-image.ts'
+import { imgCountGifFrames, imgGptImageChecks, imgGptImageFamily, imgGptPriceModel, imgGptQualityRejected, imgGptResponseFormatRejected, imgParseOpenAiEcho, imgPickPriceModel } from './gpt-image.ts'
 
 describe('imgGptImageFamily', () => {
   it('别名、日期 snapshot、vendor/ 前缀都归入家族', () => {
@@ -58,6 +58,23 @@ describe('imgGptQualityRejected', () => {
     assert.equal(imgGptQualityRejected('gpt-image-1.5', 'ultra'), true)
     assert.equal(imgGptQualityRejected('gpt-image-1.5', 'xhigh'), false)
     assert.equal(imgGptQualityRejected('gpt-image-2', undefined), false)
+  })
+})
+
+describe('imgGptResponseFormatRejected', () => {
+  it('三族的 url 预期拒绝，大小写与前缀都算', () => {
+    for (const m of ['gpt-image-2', 'gpt-image-2-2026-04-21', 'vendor/gpt-image-2.5-flare', 'gpt-image-2.5-sunburst-2026-09-30', 'openai/gpt-image-2.6-flare-2026-11-04', 'GPT-Image-2.6-Sunburst']) {
+      assert.equal(imgGptResponseFormatRejected(m, 'url'), true, m)
+      assert.equal(imgGptResponseFormatRejected(m, ' URL '), true, m)
+    }
+  })
+  it('b64_json、空值，以及认不出的型号不下结论', () => {
+    assert.equal(imgGptResponseFormatRejected('gpt-image-2', 'b64_json'), false)
+    assert.equal(imgGptResponseFormatRejected('gpt-image-2', ''), false)
+    assert.equal(imgGptResponseFormatRejected('gpt-image-2', undefined), false)
+    for (const m of ['gpt-image-1.5', 'dall-e-3', 'gpt-image-2.5', 'gpt-image-2.6', '']) {
+      assert.equal(imgGptResponseFormatRejected(m, 'url'), false, m)
+    }
   })
 })
 

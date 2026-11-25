@@ -36,9 +36,14 @@ async function mockImages(page: Page, behavior: Behavior = {}) {
     const body = route.request().postDataJSON()
     seen.push(body)
     const q = body.quality == null ? null : String(body.quality)
-    const v2 = /^gpt-image-2(?:-\d[\d-]*)?$/.test(body.model)
+    const leaf = String(body.model ?? '').trim().split('/').filter(Boolean).pop() || ''
+    const v2 = /^gpt-image-2(?:-\d[\d-]*)?$/i.test(leaf)
+    const gptUrlFamily = v2
+      || /^gpt-image-2\.5-(?:flare|sunburst)(?:-\d[\d-]*)?$/i.test(leaf)
+      || /^gpt-image-2\.6-(?:flare|sunburst)(?:-\d[\d-]*)?$/i.test(leaf)
     const rejected = q != null && (!QUALITY_ENUM.includes(q) || (v2 && (q === 'xhigh' || q === 'max')))
-    if (rejected && !behavior.acceptAll) {
+    const formatRejected = gptUrlFamily && String(body.response_format ?? '').trim().toLowerCase() === 'url'
+    if ((rejected || formatRejected) && !behavior.acceptAll) {
       await route.fulfill({ status: 400, contentType: 'application/json', headers: CORS, body: JSON.stringify({ error: { message: `Invalid value: '${q}'. Supported values are: 'low', 'medium', 'high', and 'auto'.`, type: 'invalid_request_error', param: 'quality', code: 'invalid_value' } }) })
       return
     }
@@ -145,6 +150,7 @@ async function useModel(page: Page, name: string, count: number) {
 const V2_REJECT = ['quality=xhigh（预期不支持）', 'quality=max（预期不支持）']
 const V25_ONLY = ['quality=xhigh', 'quality=max', 'background=transparent · png']
 const ULTRA = 'quality=ultra（非法值）'
+const RESPONSE_URL = 'response_format=url（预期不支持）'
 
 test('gpt-image-2：追加 xhigh / max 负向，官方 4xx 拒绝记通过，渠道接受出图记未通过', async ({ page }) => {
   const behavior: Behavior = {}
@@ -152,15 +158,15 @@ test('gpt-image-2：追加 xhigh / max 负向，官方 4xx 拒绝记通过，渠
   await page.goto('/')
   await addChannel(page)
 
-  // 模型框留空按占位 gpt-image-2 出用例：通用 10 条（含 ultra）+ 2 条负向
-  await expect(page.locator('[data-case-name]')).toHaveCount(12)
-  for (const name of [...V2_REJECT, ULTRA]) await expect(page.locator(`[data-case-name="${name}"]`)).toHaveCount(1)
+  // 模型框留空按占位 gpt-image-2 出用例：通用 10 条（含 ultra）+ xhigh / max / response_format=url
+  await expect(page.locator('[data-case-name]')).toHaveCount(13)
+  for (const name of [...V2_REJECT, ULTRA, RESPONSE_URL]) await expect(page.locator(`[data-case-name="${name}"]`)).toHaveCount(1)
   for (const name of V25_ONLY) await expect(page.locator(`[data-case-name="${name}"]`)).toHaveCount(0)
-  await expect(page.locator('[data-case-name]').getByText('预期不支持', { exact: true })).toHaveCount(3)
+  await expect(page.locator('[data-case-name]').getByText('预期不支持', { exact: true })).toHaveCount(4)
 
-  // xhigh / max 没有内置价格、ultra 是非法值：都不按 medium 估价；low 照常估价
+  // xhigh / max 没有内置价格、ultra 是非法值、response_format=url 不估价；low 照常估价
   await expect(page.locator('[data-case-name="quality=low"]').getByText(/\$0\.006/)).toBeVisible()
-  for (const name of [...V2_REJECT, ULTRA]) await expect(page.locator(`[data-case-name="${name}"]`).getByText(/\$0\.0/), name).toHaveCount(0)
+  for (const name of [...V2_REJECT, ULTRA, RESPONSE_URL]) await expect(page.locator(`[data-case-name="${name}"]`).getByText(/\$0\.0/), name).toHaveCount(0)
 
   for (const name of [...V2_REJECT, ULTRA]) {
     const row = await runOne(page, name)
@@ -169,12 +175,22 @@ test('gpt-image-2：追加 xhigh / max 负向，官方 4xx 拒绝记通过，渠
   }
   expect(mock.seen.map(b => b.quality)).toEqual(['xhigh', 'max', 'ultra'])
 
+  const urlRow = await runOne(page, RESPONSE_URL)
+  await expect(urlRow.getByText('✓ 通过 1/1')).toBeVisible()
+  await expect(urlRow.getByRole('cell', { name: 'HTTP 400 已拒绝' })).toBeVisible()
+  expect(mock.seen.at(-1)).toMatchObject({ response_format: 'url', size: '1024x1024', n: 1 })
+  expect(mock.seen.at(-1).quality).toBeUndefined()
+
   // 渠道不校验参数、照样出图：一律未通过
   behavior.acceptAll = true
   const row = page.locator(`[data-case-name="${V2_REJECT[0]}"]`)
   await row.getByRole('button', { name: '▶ 运行此用例' }).click()
   await expect(row.getByText(/✕/).first()).toBeVisible()
   await expect(row.getByRole('cell', { name: /HTTP 200 已出图（渠道接受了官方不支持的参数）/ })).toBeVisible()
+
+  await urlRow.getByRole('button', { name: '▶ 运行此用例' }).click()
+  await expect(urlRow.getByText(/✕/).first()).toBeVisible()
+  await expect(urlRow.getByRole('cell', { name: /HTTP 200 已出图（渠道接受了官方不支持的参数）/ })).toBeVisible()
 
   // 已有的 quality=low 也核对回显与 usage
   const low = await runOne(page, 'quality=low')
@@ -190,11 +206,13 @@ test('gpt-image-2.5：xhigh / max 出图且回显一致才通过，悄悄降档�
   page.on('dialog', d => { dialogs.push(d.message()); void d.accept() })
   await page.goto('/')
   await addChannel(page)
-  await useModel(page, 'gpt-image-2.5-sunburst', 13)
+  await useModel(page, 'gpt-image-2.5-sunburst', 14)
   for (const name of V25_ONLY) await expect(page.locator(`[data-case-name="${name}"]`)).toHaveCount(1)
   for (const name of V2_REJECT) await expect(page.locator(`[data-case-name="${name}"]`)).toHaveCount(0)
-  // 只有 ultra 是预期不支持
-  await expect(page.locator('[data-case-name]').getByText('预期不支持', { exact: true })).toHaveCount(1)
+  // ultra 与 response_format=url 是预期不支持
+  await expect(page.locator(`[data-case-name="${RESPONSE_URL}"]`)).toHaveCount(1)
+  await expect(page.locator(`[data-case-name="${RESPONSE_URL}"]`).getByText(/\$0\./)).toHaveCount(0)
+  await expect(page.locator('[data-case-name]').getByText('预期不支持', { exact: true })).toHaveCount(2)
 
   for (const q of ['xhigh', 'max']) {
     const row = await runOne(page, `quality=${q}`)
@@ -213,12 +231,12 @@ test('gpt-image-2.5：xhigh / max 出图且回显一致才通过，悄悄降档�
   await expect(echo).toContainText('未通过')
 
   // 带前缀的 flare snapshot 与 sunburst 同属 2.5：不重建、不弹窗
-  await useModel(page, 'openai/gpt-image-2.5-flare-2026-09-30', 13)
+  await useModel(page, 'openai/gpt-image-2.5-flare-2026-09-30', 14)
   expect(dialogs).toEqual([])
   await expect(page.locator('[data-case-name="quality=xhigh"]').getByText(/✕/).first()).toBeVisible()
 
   // 跨到 gpt-image-2：已有结果时失焦弹窗确认，确认后换成 v2 的用例
-  await useModel(page, 'gpt-image-2', 12)
+  await useModel(page, 'gpt-image-2', 13)
   expect(dialogs).toHaveLength(1)
   await expect(page.locator(`[data-case-name="${V2_REJECT[0]}"]`)).toHaveCount(1)
 })
@@ -228,7 +246,7 @@ test('gpt-image-2.5 透明背景：采样到透明像素才算通过，整张不
   const mock = await mockImages(page, behavior)
   await page.goto('/')
   await addChannel(page)
-  await useModel(page, 'gpt-image-2.5-flare', 13)
+  await useModel(page, 'gpt-image-2.5-flare', 14)
 
   const name = 'background=transparent · png'
   const row = await runOne(page, name)
@@ -324,15 +342,17 @@ test('gpt-image-2.6：对齐 2.5 档位，并核对 complexity / GIF / SVG', asy
   page.on('dialog', d => { dialogs.push(d.message()); void d.accept() })
   await page.goto('/')
   await addChannel(page)
-  await useModel(page, 'gpt-image-2.6-flare', 20)
+  await useModel(page, 'gpt-image-2.6-flare', 21)
   for (const name of [...V25_ONLY, ...V26_EXTRA]) await expect(page.locator(`[data-case-name="${name}"]`)).toHaveCount(1)
   for (const name of V2_REJECT) await expect(page.locator(`[data-case-name="${name}"]`)).toHaveCount(0)
-  await expect(page.locator('[data-case-name]').getByText('预期不支持', { exact: true })).toHaveCount(1)
+  await expect(page.locator(`[data-case-name="${RESPONSE_URL}"]`)).toHaveCount(1)
+  await expect(page.locator('[data-case-name]').getByText('预期不支持', { exact: true })).toHaveCount(2)
 
   // low 823 tokens ≈ $0.0247，界面显示三位小数；max 仍按 7024 tokens
   await expect(page.locator('[data-case-name="quality=low"]').getByText(/\$0\.025/)).toBeVisible()
   await expect(page.locator('[data-case-name="quality=max"]').getByText(/\$0\.211/)).toBeVisible()
   await expect(page.locator('[data-case-name="quality=ultra（非法值）"]').getByText(/\$0\./)).toHaveCount(0)
+  await expect(page.locator(`[data-case-name="${RESPONSE_URL}"]`).getByText(/\$0\./)).toHaveCount(0)
 
   const low = await runOne(page, 'complexity=low')
   await expect(low.getByText(/✓ 通过/).first()).toBeVisible()
@@ -456,12 +476,12 @@ test('gpt-image-2.6：对齐 2.5 档位，并核对 complexity / GIF / SVG', asy
   await expect(xhigh.getByRole('row').filter({ hasText: 'quality 回显' })).toContainText('xhigh')
 
   // 同家族 snapshot 不重建、不弹窗
-  await useModel(page, 'openai/gpt-image-2.6-sunburst-2026-11-04', 20)
+  await useModel(page, 'openai/gpt-image-2.6-sunburst-2026-11-04', 21)
   expect(dialogs).toEqual([])
   await expect(page.locator('[data-case-name="output_format=gif"]').getByText(/✓ 通过/).first()).toBeVisible()
 
   // 跨到 2.5：确认后换成没有 gif / svg / complexity 的列表
-  await useModel(page, 'gpt-image-2.5-flare', 13)
+  await useModel(page, 'gpt-image-2.5-flare', 14)
   expect(dialogs).toHaveLength(1)
   await expect(page.locator('[data-case-name="output_format=gif"]')).toHaveCount(0)
   await expect(page.locator('[data-case-name="quality=xhigh"]')).toHaveCount(1)

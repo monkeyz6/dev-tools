@@ -15,7 +15,6 @@ const KLING_ASSET_DEPS: Record<string, string[]> = {
   'kling:omni-voice': ['kling:voice-create'],
   'kling:omni-preset-voice': ['kling:voice-presets'],
   'kling:reject-omni-original-voice': ['kling:voice-create', 'kling:voice-presets'],
-  'kling:reject-voice-4.0-video': ['kling:t2v-720p'],
 }
 
 /**

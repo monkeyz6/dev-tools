@@ -142,8 +142,6 @@ export interface KlingSession {
   /** 视频主体顺带建出的非官方音色，清理时一起删 */
   autoVoiceId: string | null
   presetVoiceId: string | null
-  /** 本轮 t2v-720p 成片 outputs[type=video].id（不是任务 id），给「音色用 4.0 成片 video_id」用例 */
-  t2vVideoId: string | null
   /** 正向创建用例的 task_id（成功即可，不依赖 task_result 拿到资源 id）；自定义列表按它们找回本批任务 */
   createdTaskIds: { voice: string[]; element: string[] }
   /** 拒绝类意外建出的资源，留给末尾清理用例删 */
@@ -155,7 +153,7 @@ export function klingSessionEmpty(channelId: string, runId: string, channelSig =
     channelId, channelSig, runId, seq: 0,
     voiceId: null, voiceTaskId: null,
     elementIds: { plain: null, voiced: null, video: null },
-    autoVoiceId: null, presetVoiceId: null, t2vVideoId: null,
+    autoVoiceId: null, presetVoiceId: null,
     createdTaskIds: { voice: [], element: [] },
     leaked: { elements: [], voices: [] },
   }
@@ -183,7 +181,6 @@ export function klingSessionFromSnapshot(raw: string, channelId: string, runId: 
     elementIds: { plain: el(v.elementIds.plain), voiced: el(v.elementIds.voiced), video: el(v.elementIds.video) },
     autoVoiceId: strOrNull(v.autoVoiceId),
     presetVoiceId: strOrNull(v.presetVoiceId),
-    t2vVideoId: strOrNull(v.t2vVideoId),
     createdTaskIds: {
       voice: Array.isArray(v.createdTaskIds?.voice)
         ? v.createdTaskIds.voice.filter((x: any) => typeof x === 'string' && x)
@@ -267,8 +264,6 @@ export function klingSessionApply(session: KlingSession | null, rec: VideoRecord
   }
   const preset = klingStr(t.presetVoiceId)
   if (preset) next.presetVoiceId = preset
-  const outId = klingStr(t.t2vVideoId)
-  if (outId && rec.caseId === 'kling:t2v-720p') next.t2vVideoId = outId
   const auto = klingStr(t.autoVoiceId)
   if (auto && rec.caseId === 'kling:element-video') {
     if (done) {
@@ -358,8 +353,8 @@ export function klingElementAutoVoiceId(caseId: string | null | undefined, sentE
 }
 
 /**
- * 手改预览里的 {{element_id}} / {{voice_id}} / {{video_id}} 按当前会话再补一遍：
- * 主体槽位按用例取（同计划），音色按用例规则（官方音色用例吃 presetVoiceId），video_id 吃本轮成片。
+ * 手改预览里的 {{element_id}} / {{voice_id}} 按当前会话再补一遍：
+ * 主体槽位按用例取（同计划），音色按用例规则（官方音色用例吃 presetVoiceId）。
  * 补不上的占位按缺失处理，调用方不得发送。
  */
 export function klingFillPreviewSession(text: string, caseId: string | null | undefined, session: KlingSession | null): { text: string; missing: string | null } {
@@ -383,11 +378,6 @@ export function klingFillPreviewSession(text: string, caseId: string | null | un
           : (session?.voiceId || '')
     if (id) out = out.split('{{voice_id}}').join(id)
     else missing.push('voice_id')
-  }
-  if (out.includes('{{video_id}}')) {
-    const id = session?.t2vVideoId || ''
-    if (id) out = out.split('{{video_id}}').join(id)
-    else missing.push('video_id')
   }
   return { text: out, missing: missing.length ? `${missing.join('/')} 本轮会话里拿不到（先跑对应创建用例，不发送）` : null }
 }
@@ -568,7 +558,7 @@ export interface KlingAssetDelItem {
 
 /**
  * 主体 / 音色管理与全能参考引用的请求体。
- * 会话 id 拿不到时预览里保留 {{voice_id}} / {{element_id}} / {{video_id}} 占位并给 missing，调用方不得发送。
+ * 会话 id 拿不到时预览里保留 {{voice_id}} / {{element_id}} 占位并给 missing，调用方不得发送。
  */
 export function klingAssetBuildPlan(
   def: VideoCaseDef,
@@ -581,22 +571,15 @@ export function klingAssetBuildPlan(
   const ok = (plan: KlingPlan, missing: string | null = null) => ({ plan, skipped: [], missing, targets })
   const id = def.id
 
-  if (id === 'kling:voice-create' || id === 'kling:reject-voice-both' || id === 'kling:reject-voice-name') {
+  if (id === 'kling:voice-create' || id === 'kling:reject-voice-name') {
     const audio = klingTrim(urls.voiceAudio)
     const body: Record<string, unknown> = { voice_name: id === 'kling:reject-voice-name' ? KLING_NAME_21 : klingResName('voice') }
     if (audio) body.voice_url = audio
-    if (id === 'kling:reject-voice-both') body.video_id = '1'
-    else body.external_task_id = KLING_EXTERNAL_TASK_PLACEHOLDER
+    body.external_task_id = KLING_EXTERNAL_TASK_PLACEHOLDER
     return ok(klingPlanShell('POST', KLING_VOICE_CREATE_PATH, body), audio ? null : '音色音频 URL（左栏为空，不发送）')
   }
   if (id === 'kling:reject-voice-none') {
     return ok(klingPlanShell('POST', KLING_VOICE_CREATE_PATH, { voice_name: klingResName('voice') }))
-  }
-  if (id === 'kling:reject-voice-4.0-video') {
-    const videoId = session?.t2vVideoId || ''
-    const body: Record<string, unknown> = { voice_name: klingResName('voice'), video_id: videoId || '{{video_id}}' }
-    return ok(klingPlanShell('POST', KLING_VOICE_CREATE_PATH, body),
-      videoId ? null : '本轮 4.0 成片 video_id 尚未拿到（先跑「文生 · 720p · 16:9 · 5s」，不发送）')
   }
   if (id === 'kling:voice-list') {
     const ids = session ? Array.from(new Set([session.voiceTaskId, ...(session.createdTaskIds?.voice ?? [])].filter((x): x is string => !!x))) : []

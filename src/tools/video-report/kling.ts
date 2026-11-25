@@ -21,7 +21,7 @@ const KLING_FLASH_HIDDEN = new Set([
   'kling:voice-create', 'kling:voice-list', 'kling:voice-presets',
   'kling:element-image-voice',
   'kling:omni-element-voice', 'kling:omni-element-video', 'kling:omni-voice', 'kling:omni-preset-voice',
-  'kling:reject-voice-both', 'kling:reject-voice-none', 'kling:reject-voice-4.0-video', 'kling:reject-voice-name',
+  'kling:reject-voice-none', 'kling:reject-voice-name',
   'kling:reject-omni-original-voice',
 ])
 
@@ -250,18 +250,8 @@ export const KLING_CASE_DEFS: VideoCaseDef[] = [
     params: { resolution: '720p', ratio: '16:9', duration: 2 },
   },
   {
-    id: 'kling:reject-voice-both', name: '拒绝 · 音色同传 voice_url 与 video_id', kind: 'kling-voice-create', expect: 'reject',
-    desc: 'voice_url 与 video_id 互斥，同传应拒绝（video_id 填占位 1）。意外建出音色会记进清理。Flash 隐藏',
-    params: {},
-  },
-  {
     id: 'kling:reject-voice-none', name: '拒绝 · 音色两者都不传', kind: 'kling-voice-create', expect: 'reject',
     desc: 'voice_url 与 video_id 必须且只能传一个，都不传应拒绝。意外建出音色会记进清理。Flash 隐藏',
-    params: {},
-  },
-  {
-    id: 'kling:reject-voice-4.0-video', name: '拒绝 · 音色用 4.0 成片 video_id', kind: 'kling-voice-create', expect: 'reject',
-    desc: 'video_id 取本轮「文生 · 720p · 16:9 · 5s」查询结果里 outputs[type=video].id（不是任务 id），4.0 成片不支持建音色，应拒绝。没拿到则不发送。Flash 隐藏',
     params: {},
   },
   {
@@ -307,7 +297,7 @@ export const KLING_CASE_DEFS: VideoCaseDef[] = [
   },
 ]
 
-/** 精确 Flash 去掉音色相关与视频主体引用的用例（13 条），4.0 共 36 条、Flash 23 条。 */
+/** 精确 Flash 去掉音色相关与视频主体引用的用例（11 条），4.0 共 34 条、Flash 23 条。 */
 export function klingCaseDefsFor(model: string): VideoCaseDef[] {
   return klingIsFlash(model) ? KLING_CASE_DEFS.filter(d => !KLING_FLASH_HIDDEN.has(d.id)) : KLING_CASE_DEFS
 }
@@ -566,14 +556,6 @@ export function klingMatchExternalQuery(json: any, externalTaskId: string): { ta
     : (typeof id === 'number' && Number.isFinite(id) ? String(id) : null)
   const externalId = typeof task.external_id === 'string' && task.external_id.trim() ? task.external_id.trim() : null
   return { taskId, externalId }
-}
-
-/** outputs[type=video] 的资源 id（不是任务 id）。给「音色用 4.0 成片 video_id」用例取数。 */
-export function klingExtractVideoOutputId(json: any, taskId?: string | null): string | null {
-  const outputs = klingFindTask(json, taskId)?.outputs
-  if (!Array.isArray(outputs)) return null
-  const video = outputs.find(item => item && item.type === 'video' && item.id != null && String(item.id).trim())
-  return video ? String(video.id).trim() : null
 }
 
 export function klingExtractWatermarkUrl(json: any, taskId?: string | null): string | null {

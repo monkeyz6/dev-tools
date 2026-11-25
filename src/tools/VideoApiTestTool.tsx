@@ -33,7 +33,7 @@ import type { MinimaxSourceRef } from './video-report/minimax'
 import {
   KLING_DEFAULT_MODEL, KLING_MODEL_OPTIONS,
   klingBuildChecks, klingBuildPlan, klingBusinessCode, klingBusinessRejected, klingCapabilityHint, klingCaseDefsFor, klingExpect, klingExternalQueryEndpoint, klingExtractExternalId, klingExtractRequestId, klingExtractStatus, klingExtractTaskId,
-  klingExtractUsage, klingExtractVideoOutputId, klingExtractVideoUrl, klingExtractWatermarkUrl, klingFlashHides, klingFormatTaskError, klingIsFlash, klingMatchExternalQuery, klingNewExternalTaskId, klingQueryEndpoint, klingReadTaskList, klingStampExternalTaskId, klingTaskListBody,
+  klingExtractUsage, klingExtractVideoUrl, klingExtractWatermarkUrl, klingFlashHides, klingFormatTaskError, klingIsFlash, klingMatchExternalQuery, klingNewExternalTaskId, klingQueryEndpoint, klingReadTaskList, klingStampExternalTaskId, klingTaskListBody,
   videoIsKlingPreset, videoKlingPath, videoKlingUrl, videoLooksLikeKlingModel,
 } from './video-report/kling'
 import {
@@ -1088,7 +1088,7 @@ function VideoApiTestTool() {
   /** 本轮「样片 · 480p」的任务 id 与成片规格，「样片转正式」引用它 */
   const seedanceSessionRef = useRef<{ draft: VideoDraftRef | null }>({ draft: null })
   const minimaxSessionRef = useRef<MinimaxSourceRef | null>(null)
-  /** 本轮 Kling 会话：音色 / 主体 / 官方音色 / 4.0 成片 id / 待清理泄漏，按 runId+渠道绑定 */
+  /** 本轮 Kling 会话：音色 / 主体 / 官方音色 / 待清理泄漏，按 runId+渠道绑定 */
   const klingSessionRef = useRef<KlingSession | null>(null)
   const omniMediaCacheRef = useRef(new Map<string, { mime: string; b64: string }>())
   const omniBlobUrlsRef = useRef(new Set<string>())
@@ -2064,9 +2064,6 @@ function VideoApiTestTool() {
     if (remote) rec.targets.outputUri = remote
     const usage = klingExtractUsage(lastJson, rec.taskId)
     if (usage) rec.usage = usage
-    // outputs id 只认任务成功且真的拿到了成片地址的响应
-    const outId = (remote && videoTaskSucceeded(rec.taskStatus || '')) ? klingExtractVideoOutputId(lastJson, rec.taskId) : null
-    if (outId) rec.targets.t2vVideoId = outId
     const watermarkUrl = klingExtractWatermarkUrl(lastJson, rec.taskId)
     if (watermarkUrl) rec.targets.watermarkUrl = watermarkUrl
     klingNoteRequestId(rec, lastJson)
@@ -2107,7 +2104,7 @@ function VideoApiTestTool() {
     rec.targets = { ...built.targets }
     rec.skippedRoles = built.skipped
     // 手改预览先给大整数 id 加引号：18 位 element_id / voice_id 粘贴时保精度；
-    // {{element_id}} / {{voice_id}} / {{video_id}} 按当前会话再补一遍，补不上按缺失不发送
+    // {{element_id}} / {{voice_id}} 按当前会话再补一遍，补不上按缺失不发送
     if (c.editedPreview != null) {
       const filled = klingFillPreviewSession(klingQuoteBigIds(c.editedPreview), c.id, bound)
       if (filled.missing) {

@@ -14,7 +14,7 @@ import { imgClassify, imgExpectedRejected, imgVerdict } from './img-report/summa
 import { imgCarrierCheck, imgClassifyGeminiPart, imgClassifyOpenAiImage, sniffImageMime } from './img-report/carrier'
 import { IMG_NANO_TIER_TOKENS, imgInteractionChecks, imgParseInteraction } from './img-report/interactions'
 import { imgGenerateContentExtraChecks, imgGenerateContentGrounded, imgGenerateContentImageTokens, imgIsThoughtPart } from './img-report/generate-content'
-import { imgCountGifFrames, imgGptImageChecks, imgGptImageFamily, imgGptQualityRejected, imgParseOpenAiEcho, imgPickPriceModel } from './img-report/gpt-image'
+import { imgCountGifFrames, imgGptImageChecks, imgGptImageFamily, imgGptQualityRejected, imgGptResponseFormatRejected, imgParseOpenAiEcho, imgPickPriceModel } from './img-report/gpt-image'
 import { IMG_MINIMAX_CASES, IMG_MINIMAX_MODEL, IMG_MINIMAX_PRICE_SEED, IMG_MINIMAX_RATE_TIERS, IMG_MINIMAX_STREAM_TIMEOUT_MS, imgMinimaxChecks, imgMinimaxApplyContextIrTargets, imgMinimaxContextIrChecks, imgMinimaxHasSplit, imgMinimaxPath, imgMinimaxQuote, imgMinimaxRates, imgMinimaxRejectChecks, imgMinimaxRequest, imgMinimaxStreamChecks, imgMinimaxTargets, imgMinimaxUrl, imgParseMinimaxContextIr, imgParseMinimaxEcho, imgParseMinimaxSse } from './img-report/minimax'
 import { IMG_SEEDREAM_ARK_CASES, IMG_SEEDREAM_ARK_ENDPOINT, IMG_SEEDREAM_ARK_SLOW_TIMEOUT_MS, IMG_SEEDREAM_ARK_TIMEOUT_MS, IMG_SEEDREAM_FAMILY_LABEL, imgParseSeedreamArkEcho, imgParseSeedreamArkSse, imgSeedreamArkChecks, imgSeedreamArkErrorChecks, imgSeedreamArkRejectChecks, imgSeedreamArkRequest, imgSeedreamArkTargets, imgSeedreamFamily } from './img-report/seedream-ark'
 import type { ImgSeedreamFamily } from './img-report/seedream-ark'
@@ -359,6 +359,7 @@ const IMG_NANO_GENERATE_CONTENT_CASES: ImgCaseDef[] = [
 
 // gpt-image 家族追加在通用 openai 用例之后（snapshot 按前缀归族，见 img-report/gpt-image.ts）。
 // gpt-image-2 不支持 xhigh / max：只认 4xx 拒绝。2.5 与 2.6 支持：出图且 quality 回显一致才算通过。
+// 三族另加 response_format=url：官方不支持该字段、始终回 base64。只认 4xx，出了图未通过，不估价。
 // gpt-image-2 不测透明背景：只有社区证据（2026-09-16 开放 preview，2026-10-01 起回 400 invalid_value），官方状态不明。
 // 2.6 另测 complexity（low / medium，以及不写时按默认 high；没回显只记 info）、GIF、SVG、markup。
 // SVG 用短提示词，并带 size、quality=medium、background=transparent、svg.model=gpt-6.1-terra。不传 reasoning。
@@ -371,14 +372,22 @@ const IMG_GPT_XHIGH_MAX: ImgCaseDef[] = [
   { name: 'quality=max', desc: '最高档位：出图且响应 quality 回显为 max', params: { size: '1024x1024', n: 1, quality: 'max' } },
 ]
 const IMG_GPT_TRANSPARENT: ImgCaseDef = { name: 'background=transparent · png', desc: '透明背景 + png：采样像素，透明像素占比 ≥ 1% 才算真透明', params: { size: '1024x1024', n: 1, background: 'transparent', output_format: 'png' }, prompt: '单个红苹果贴纸素材，居中，背景完全透明' }
+const IMG_GPT_RESPONSE_URL: ImgCaseDef = {
+  name: 'response_format=url（预期不支持）',
+  desc: 'GPT Image 不支持 response_format，官方始终回 base64。只认 4xx 拒绝，出了图就是渠道接受了这个字段',
+  params: { size: '1024x1024', n: 1, response_format: 'url' },
+  expect: 'unsupported',
+}
 const IMG_GPT_IMAGE_CASES: Record<ImgGptImageFamily, ImgCaseDef[]> = {
   v2: [
     { name: 'quality=xhigh（预期不支持）', desc: 'gpt-image-2 只支持 low / medium / high / auto：只认 4xx 拒绝，出了图就是渠道接受了官方不支持的档位', params: { size: '1024x1024', n: 1, quality: 'xhigh' }, expect: 'unsupported' },
     { name: 'quality=max（预期不支持）', desc: 'gpt-image-2 只支持 low / medium / high / auto：只认 4xx 拒绝，出了图就是渠道接受了官方不支持的档位', params: { size: '1024x1024', n: 1, quality: 'max' }, expect: 'unsupported' },
+    IMG_GPT_RESPONSE_URL,
   ],
   'v2.5': [
     ...IMG_GPT_XHIGH_MAX,
     IMG_GPT_TRANSPARENT,
+    IMG_GPT_RESPONSE_URL,
   ],
   'v2.6': [
     ...IMG_GPT_XHIGH_MAX,
@@ -390,6 +399,7 @@ const IMG_GPT_IMAGE_CASES: Record<ImgGptImageFamily, ImgCaseDef[]> = {
     { name: 'frame_count=2', desc: 'GIF 帧数取 API reference 允许的 2–16 里、且不是默认 9 的最小值。帧数须等于 2。不发 frame_duration_ms', params: { size: '512x512', n: 1, quality: 'high', output_format: 'gif', frame_count: 2 }, prompt: 'A red square on a white background blinks once and returns to the same pose. Seamless loop.' },
     { name: 'output_format=svg', desc: 'output_format=svg · size=1024x1024 · quality=medium · background=transparent · n=1 · svg.model=gpt-6.1-terra。返回体须是 SVG 文档，不按位图像素核对尺寸或透明', params: { size: '1024x1024', n: 1, quality: 'medium', background: 'transparent', output_format: 'svg', svg: { model: 'gpt-6.1-terra' } }, prompt: 'A simple flat vector logo of a wheat sheaf and flour bag, clean lines, two solid colors, no text, transparent background' },
     { name: 'markup 标注', desc: 'edits：浏览器合成 1024×1024 首图，再附一张同尺寸、含透明像素的 PNG 到 markup。不带 mask。HTTP 2xx 且出图即通过，不核对画面是否跟着标记改', params: { size: '1024x1024', n: 1, markup: true }, needRef: true, synthRefs: { count: 1, mime: 'image/png', size: 1024 }, prompt: 'Edit the image using the markup overlay. Change only the marked region.' },
+    IMG_GPT_RESPONSE_URL,
   ],
 }
 
@@ -666,6 +676,8 @@ function imgResolveTierKey(type: ImgApiType, body: any): string {
 function imgLookupPrice(model: string, type: ImgApiType, body: any, prices: ImgPrice[]): { usd: number; tier: string; note: string; inputUsd: number } | null {
   // MiniMax 按响应 usage 计，单价在价格表里是美元/百万 token，不能乘张数。
   if (type === 'minimax') return null
+  // response_format=url 是预期拒绝，不按 medium 估价，避免勾选合计里出现一笔像真出图的钱
+  if (type === 'openai' && imgGptResponseFormatRejected(model, body?.response_format)) return null
   if (!model || !prices.length) return null
   // nano 2.1 带前缀时仍按官方 id。gpt-image 先认模型框原文，没有再去掉前缀和日期。
   const key = imgIsNanoBanana21(model) ? IMG_NANO_BANANA_21 : imgPickPriceModel(model, prices.map(p => p.model))
@@ -692,6 +704,7 @@ function imgBuildPlan(type: ImgApiType, model: string, prompt: string, params: I
       if (params.size && params.size !== 'auto') fields.size = params.size
       if (params.n) fields.n = String(params.n)
       if (params.quality && params.quality !== 'auto') fields.quality = params.quality
+      if (typeof params.response_format === 'string' && params.response_format) fields.response_format = params.response_format
       if (params.output_format) fields.output_format = params.output_format
       if (params.background) fields.background = params.background
       if (params.complexity) fields.complexity = params.complexity
@@ -702,6 +715,7 @@ function imgBuildPlan(type: ImgApiType, model: string, prompt: string, params: I
     const body: any = { model, prompt, n: parseInt(params.n) || 1 }
     if (params.size && params.size !== 'auto') body.size = params.size
     if (params.quality && params.quality !== 'auto') body.quality = params.quality
+    if (typeof params.response_format === 'string' && params.response_format) body.response_format = params.response_format
     if (params.output_format) body.output_format = params.output_format
     if (params.background) body.background = params.background
     if (params.complexity) body.complexity = params.complexity
@@ -978,6 +992,8 @@ function imgDeriveTargets(type: ImgApiType, plan: ImgPlan, params?: ImgCaseParam
     if (typeof body.frame_count === 'number' && Number.isInteger(body.frame_count) && body.frame_count > 0) t.frameCountReq = body.frame_count
     // 枚举外的 quality，或 gpt-image-2 带 xhigh / max：只认 4xx 拒绝
     if (imgGptQualityRejected(String(body.model || ''), body.quality)) { t.strictReject = true; t.rejectCheck = 'quality' }
+    // 检查名不能用 response_format：能力矩阵把这个旧名归到「返回载体」。与 quality 同时非法时留这条。
+    if (imgGptResponseFormatRejected(String(body.model || ''), body.response_format)) { t.strictReject = true; t.rejectCheck = 'response_format=url' }
     // SVG 是矢量文档，没有可核对的栅格宽高
     if (String(body.output_format || '').toLowerCase() === 'svg') {
       t.svg = true

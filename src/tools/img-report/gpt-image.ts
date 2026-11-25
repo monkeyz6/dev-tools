@@ -89,6 +89,15 @@ export function imgGptQualityRejected(model: string, quality: unknown): boolean 
   return imgGptImageFamily(model) === 'v2' && IMG_GPT_V25_ONLY_QUALITY.includes(q)
 }
 
+/**
+ * gpt-image-2 / 2.5 / 2.6 不支持 response_format。官方始终回 base64。
+ * 只把 url 当成预期拒绝；b64_json 与空值不在这条里下结论。
+ */
+export function imgGptResponseFormatRejected(model: string, responseFormat: unknown): boolean {
+  if (typeof responseFormat !== 'string' || responseFormat.trim().toLowerCase() !== 'url') return false
+  return imgGptImageFamily(model) != null
+}
+
 export function imgParseOpenAiEcho(json: any): ImgOpenAiEcho {
   const str = (v: unknown) => (typeof v === 'string' && v ? v : null)
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)

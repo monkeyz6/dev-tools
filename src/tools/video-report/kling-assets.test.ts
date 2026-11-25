@@ -51,7 +51,6 @@ function session() {
   s.elementIds.video = { taskId: 'et-3', elementId: '345' }
   s.autoVoiceId = 'auto-v'
   s.presetVoiceId = 'pv-1'
-  s.t2vVideoId = 'out-vid-1'
   s.createdTaskIds.voice.push('vt-1')
   s.createdTaskIds.element.push('et-1', 'et-2', 'et-3')
   s.leaked.elements.push({ taskId: 'et-9', elementId: '999' })
@@ -251,17 +250,10 @@ describe('klingAssetBuildPlan · 全能参考与拒绝', () => {
     assert.match(noVoice.missing || '', /音色/)
   })
 
-  it('拒绝类请求体：互斥 / 空 / 4.0 成片 video_id / 超长名 / 缺 list / 4 张 refer', () => {
-    const both = klingAssetBuildPlan(def('kling:reject-voice-both'), 'kling-4.0', '海浪', urls, null)
-    assert.equal((both.plan.body as any).voice_url, urls.voiceAudio)
-    assert.equal((both.plan.body as any).video_id, '1')
+  it('拒绝类请求体：空 / 超长名 / 缺 list / 4 张 refer', () => {
     const none = klingAssetBuildPlan(def('kling:reject-voice-none'), 'kling-4.0', '海浪', urls, null)
     assert.deepEqual(Object.keys(none.plan.body as object), ['voice_name'])
     assert.equal(none.missing, null)
-    const out = klingAssetBuildPlan(def('kling:reject-voice-4.0-video'), 'kling-4.0', '海浪', urls, session())
-    assert.equal((out.plan.body as any).video_id, 'out-vid-1')
-    const noOut = klingAssetBuildPlan(def('kling:reject-voice-4.0-video'), 'kling-4.0', '海浪', urls, klingSessionEmpty('ch-1', 'run-1', SIG))
-    assert.match(noOut.missing || '', /video_id/)
     const longName = klingAssetBuildPlan(def('kling:reject-voice-name'), 'kling-4.0', '海浪', urls, null)
     assert.equal((longName.plan.body as any).voice_name.length, 21)
     const elName = klingAssetBuildPlan(def('kling:reject-element-name'), 'kling-4.0', '海浪', urls, null)
@@ -403,14 +395,12 @@ describe('kling 会话', () => {
     s = klingSessionApply(s, recOf('kling:element-image', { elementId: 'e-1' }, 'et-1'), 'ch-1', 'run-1', SIG)!
     s = klingSessionApply(s, recOf('kling:element-video', { elementId: 'e-3', autoVoiceId: 'av-1' }, 'et-3'), 'ch-1', 'run-1', SIG)!
     s = klingSessionApply(s, recOf('kling:voice-presets', { presetVoiceId: 'pv-1' }), 'ch-1', 'run-1', SIG)!
-    s = klingSessionApply(s, recOf('kling:t2v-720p', { t2vVideoId: 'vid-9' }), 'ch-1', 'run-1', SIG)!
-    s = klingSessionApply(s, recOf('kling:reject-voice-both', { leakedVoiceId: 'lv-9' }), 'ch-1', 'run-1', SIG)!
+    s = klingSessionApply(s, recOf('kling:reject-voice-name', { leakedVoiceId: 'lv-9' }), 'ch-1', 'run-1', SIG)!
     s = klingSessionApply(s, recOf('kling:reject-element-name', { leakedElementId: 'le-9', leakedElementTaskId: 'et-9' }), 'ch-1', 'run-1', SIG)!
     assert.deepEqual(s.elementIds.plain, { taskId: 'et-1', elementId: 'e-1' })
     assert.deepEqual(s.elementIds.video, { taskId: 'et-3', elementId: 'e-3' })
     assert.equal(s.autoVoiceId, 'av-1')
     assert.equal(s.presetVoiceId, 'pv-1')
-    assert.equal(s.t2vVideoId, 'vid-9')
     assert.deepEqual(s.leaked.voices, ['lv-9'])
     assert.deepEqual(s.leaked.elements, [{ taskId: 'et-9', elementId: 'le-9' }])
 
@@ -482,7 +472,7 @@ describe('kling 会话', () => {
     s = klingSessionApply(s, rec({ caseId: 'kling:voice-create', taskId: 'vt-x', taskStatus: 'succeeded' }), 'ch-1', 'run-1', SIG)!
     assert.deepEqual(s.createdTaskIds.voice, ['vt-x'])
     // 拒绝类建出的资源走泄漏名单，不进 createdTaskIds
-    s = klingSessionApply(s, rec({ caseId: 'kling:reject-voice-both', taskId: 'rej-1', taskStatus: 'succeeded', targets: { leakedVoiceId: 'lv-1' } }), 'ch-1', 'run-1', SIG)!
+    s = klingSessionApply(s, rec({ caseId: 'kling:reject-voice-name', taskId: 'rej-1', taskStatus: 'succeeded', targets: { leakedVoiceId: 'lv-1' } }), 'ch-1', 'run-1', SIG)!
     assert.deepEqual(s.createdTaskIds.voice, ['vt-x'])
     assert.deepEqual(s.leaked.voices, ['lv-1'])
     // 失败的任务不记
@@ -506,7 +496,6 @@ describe('kling 会话', () => {
     assert.deepEqual(snap.elementIds.video, { taskId: 'et-3', elementId: '345' })
     assert.equal(snap.autoVoiceId, 'auto-v')
     assert.equal(snap.presetVoiceId, 'pv-1')
-    assert.equal(snap.t2vVideoId, 'out-vid-1')
     assert.deepEqual(snap.leaked.voices, ['lv-1'])
     assert.deepEqual(snap.leaked.elements, [{ taskId: 'et-9', elementId: '999' }])
     assert.deepEqual(snap.createdTaskIds, { voice: ['vt-1'], element: ['et-1', 'et-2', 'et-3'] })
@@ -873,7 +862,6 @@ describe('klingFillPreviewSession', () => {
     const s = klingSessionEmpty('ch-1', 'run-1', SIG)
     s.voiceId = 'v-1'
     s.presetVoiceId = 'pv-1'
-    s.t2vVideoId = '912345678901234567'
     s.elementIds.plain = { taskId: 'et-1', elementId: 'e-1' }
     s.elementIds.video = { taskId: 'et-3', elementId: 'e-3' }
     return s
@@ -891,8 +879,6 @@ describe('klingFillPreviewSession', () => {
     // 官方音色吃 presetVoiceId，自定义音色用例吃 voiceId
     assert.equal(klingFillPreviewSession('{{voice_id}}', 'kling:omni-preset-voice', s).text, 'pv-1')
     assert.equal(klingFillPreviewSession('{{voice_id}}', 'kling:element-image-voice', s).text, 'v-1')
-    // video_id 吃本轮成片 id
-    assert.equal(klingFillPreviewSession('{"video_id":"{{video_id}}"}', 'kling:reject-voice-4.0-video', s).text, '{"video_id":"912345678901234567"}')
     // 会话里没有的占位：报缺失不发送
     const empty = klingSessionEmpty('ch-1', 'run-1', SIG)
     const miss = klingFillPreviewSession('{"element_id":"{{element_id}}"}', 'kling:omni-element', empty)

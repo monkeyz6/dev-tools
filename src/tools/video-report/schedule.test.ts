@@ -121,10 +121,9 @@ describe('videoScheduleDeps', () => {
       cse('kling:omni-element-video', 'kling-omni-ref'),                     // 10
       cse('kling:omni-voice', 'kling-omni-ref'),                             // 11
       cse('kling:omni-preset-voice', 'kling-omni-ref'),                      // 12
-      cse('kling:reject-voice-4.0-video', 'kling-voice-create', 'reject'),   // 13
-      cse('kling:reject-omni-original-voice', 'kling-omni-ref', 'reject'),   // 14
-      cse('kling:delete-elements', 'kling-delete-elements'),                 // 15
-      cse('kling:delete-voices', 'kling-delete-voices'),                     // 16
+      cse('kling:reject-omni-original-voice', 'kling-omni-ref', 'reject'),   // 13
+      cse('kling:delete-elements', 'kling-delete-elements'),                 // 14
+      cse('kling:delete-voices', 'kling-delete-voices'),                     // 15
     ]
     const deps = videoScheduleDeps(list, { materials: false })
     assert.deepEqual(deps[1], [0])
@@ -136,10 +135,9 @@ describe('videoScheduleDeps', () => {
     assert.deepEqual(deps[10], [5])
     assert.deepEqual(deps[11], [0])
     assert.deepEqual(deps[12], [2])
-    assert.deepEqual(deps[13], [7])
-    assert.deepEqual(deps[14], [0, 2])
+    assert.deepEqual(deps[13], [0, 2])
+    assert.deepEqual(deps[14], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
     assert.deepEqual(deps[15], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14])
-    assert.deepEqual(deps[16], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
     // 前置不在批内则不等（只跑了部分用例时按缺失放行）
     const solo = videoScheduleDeps([
       cse('kling:element-list', 'kling-element-list'),

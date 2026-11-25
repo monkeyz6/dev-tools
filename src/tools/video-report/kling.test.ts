@@ -6,7 +6,7 @@ import type { VideoRecord } from './types.ts'
 import {
   KLING_CASE_DEFS, KLING_DEFAULT_MODEL, KLING_EXTERNAL_TASK_PLACEHOLDER,
   klingBuildChecks, klingBuildPlan, klingBusinessCode, klingBusinessRejected, klingCapabilityHint, klingCaseDefsFor, klingCreateEndpoint, klingExpect,
-  klingExtractExternalId, klingExtractRequestId, klingExtractStatus, klingExtractTaskId, klingExtractUsage, klingExtractVideoOutputId, klingExtractVideoUrl, klingExtractWatermarkUrl,
+  klingExtractExternalId, klingExtractRequestId, klingExtractStatus, klingExtractTaskId, klingExtractUsage, klingExtractVideoUrl, klingExtractWatermarkUrl,
   klingFlashHides, klingFormatTaskError, klingIsFlash, klingMatchExternalQuery, klingNewExternalTaskId, klingQueryEndpoint, klingReadTaskList, klingStampExternalTaskId,
   videoIsKlingPreset, videoKlingPath, videoKlingUrl, videoLooksLikeKlingModel,
 } from './kling.ts'
@@ -89,7 +89,7 @@ describe('kling 用例与期望', () => {
       'kling:t2v-9x16', 'kling:t2v-default-duration', 'kling:omni', 'kling:t2v-4k',
       'kling:omni-element', 'kling:omni-element-voice', 'kling:omni-element-video', 'kling:omni-voice', 'kling:omni-preset-voice',
       'kling:reject-8k', 'kling:reject-31s', 'kling:reject-2s',
-      'kling:reject-voice-both', 'kling:reject-voice-none', 'kling:reject-voice-4.0-video', 'kling:reject-voice-name',
+      'kling:reject-voice-none', 'kling:reject-voice-name',
       'kling:reject-element-name', 'kling:reject-element-desc', 'kling:reject-element-nolist', 'kling:reject-element-4refs',
       'kling:reject-omni-original-voice',
       'kling:delete-elements', 'kling:delete-voices',
@@ -203,9 +203,9 @@ describe('kling 用例与期望', () => {
     assert.equal(videoApiTypeOf(undefined), 'seedance')
   })
 
-  it('精确 Flash 隐藏音色相关与视频主体引用共 13 条，但保留删除音色', () => {
-    assert.equal(klingCaseDefsFor('kling-4.0').length, 36)
-    assert.equal(klingCaseDefsFor('vendor/kling-4.0-flash').length, 36)
+  it('精确 Flash 隐藏音色相关与视频主体引用共 11 条，但保留删除音色', () => {
+    assert.equal(klingCaseDefsFor('kling-4.0').length, 34)
+    assert.equal(klingCaseDefsFor('vendor/kling-4.0-flash').length, 34)
     const flash = klingCaseDefsFor('kling-4.0-flash')
     assert.equal(flash.length, 23)
     const ids = flash.map(d => d.id)
@@ -213,7 +213,7 @@ describe('kling 用例与期望', () => {
       'kling:voice-create', 'kling:voice-list', 'kling:voice-presets',
       'kling:element-image-voice',
       'kling:omni-element-voice', 'kling:omni-element-video', 'kling:omni-voice', 'kling:omni-preset-voice',
-      'kling:reject-voice-both', 'kling:reject-voice-none', 'kling:reject-voice-4.0-video', 'kling:reject-voice-name',
+      'kling:reject-voice-none', 'kling:reject-voice-name',
       'kling:reject-omni-original-voice',
     ]) {
       assert.equal(ids.includes(hidden), false, hidden)
@@ -232,13 +232,12 @@ describe('kling 用例与期望', () => {
 })
 
 describe('kling 响应解析', () => {
-  it('18 位数字任务 id 与成片 id 不丢精度，创建和查询能对上', () => {
+  it('18 位数字任务 id 不丢精度，创建和查询能对上', () => {
     const create = klingParseJson('{"code":0,"data":{"id":893605946402811985,"status":"submitted"}}')
     const query = klingParseJson('{"code":0,"data":[{"id":893605946402811985,"status":"succeeded","outputs":[{"type":"video","id":912345678901234567,"url":"https://x/v.mp4"}]}]}')
     const taskId = klingExtractTaskId(create)
     assert.equal(taskId, '893605946402811985')
     assert.equal(klingExtractVideoUrl(query, taskId), 'https://x/v.mp4')
-    assert.equal(klingExtractVideoOutputId(query, taskId), '912345678901234567')
   })
 
   it('创建认 data.id，查询认 data 数组和 data.result', () => {
