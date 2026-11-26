@@ -18,6 +18,8 @@ interface Behavior {
   echoComplexity?: string | null
   /** SVG 请求返回普通文本，而不是 SVG 文档 */
   svgPlainText?: boolean
+  /** response_format1 的 error.code。缺省是官方 unknown_parameter */
+  unknownParamCode?: string
 }
 
 async function addChannel(page: Page) {
@@ -43,6 +45,21 @@ async function mockImages(page: Page, behavior: Behavior = {}) {
       || /^gpt-image-2\.6-(?:flare|sunburst)(?:-\d[\d-]*)?$/i.test(leaf)
     const rejected = q != null && (!QUALITY_ENUM.includes(q) || (v2 && (q === 'xhigh' || q === 'max')))
     const formatRejected = gptUrlFamily && String(body.response_format ?? '').trim().toLowerCase() === 'url'
+    if (gptUrlFamily && Object.prototype.hasOwnProperty.call(body, 'response_format1') && !behavior.acceptAll) {
+      const code = behavior.unknownParamCode ?? 'unknown_parameter'
+      await route.fulfill({
+        status: 400, contentType: 'application/json', headers: CORS,
+        body: JSON.stringify({
+          error: {
+            message: "Unknown parameter: 'response_format1'.",
+            type: 'invalid_request_error',
+            param: 'response_format1',
+            code,
+          },
+        }),
+      })
+      return
+    }
     if ((rejected || formatRejected) && !behavior.acceptAll) {
       await route.fulfill({ status: 400, contentType: 'application/json', headers: CORS, body: JSON.stringify({ error: { message: `Invalid value: '${q}'. Supported values are: 'low', 'medium', 'high', and 'auto'.`, type: 'invalid_request_error', param: 'quality', code: 'invalid_value' } }) })
       return
@@ -333,7 +350,8 @@ function solidGif(width: number, height: number, r: number, g: number, b: number
   return Uint8Array.from(parts.flat())
 }
 
-const V26_EXTRA = ['complexity=low', 'complexity=medium', 'complexity 默认不写', 'output_format=gif', 'frame_count=2', 'output_format=svg', 'markup 标注']
+const V26_EXTRA = ['complexity=low', 'complexity=medium', 'complexity 默认不写', 'output_format=gif', 'frame_count=2', 'response_format1（未知参数）', 'output_format=svg', 'markup 标注']
+const UNKNOWN_PARAM = 'response_format1（未知参数）'
 
 test('gpt-image-2.6：对齐 2.5 档位，并核对 complexity / GIF / SVG', async ({ page }) => {
   const behavior: Behavior = {}
@@ -342,17 +360,18 @@ test('gpt-image-2.6：对齐 2.5 档位，并核对 complexity / GIF / SVG', asy
   page.on('dialog', d => { dialogs.push(d.message()); void d.accept() })
   await page.goto('/')
   await addChannel(page)
-  await useModel(page, 'gpt-image-2.6-flare', 21)
+  await useModel(page, 'gpt-image-2.6-flare', 22)
   for (const name of [...V25_ONLY, ...V26_EXTRA]) await expect(page.locator(`[data-case-name="${name}"]`)).toHaveCount(1)
   for (const name of V2_REJECT) await expect(page.locator(`[data-case-name="${name}"]`)).toHaveCount(0)
   await expect(page.locator(`[data-case-name="${RESPONSE_URL}"]`)).toHaveCount(1)
-  await expect(page.locator('[data-case-name]').getByText('预期不支持', { exact: true })).toHaveCount(2)
+  await expect(page.locator('[data-case-name]').getByText('预期不支持', { exact: true })).toHaveCount(3)
 
   // low 823 tokens ≈ $0.0247，界面显示三位小数；max 仍按 7024 tokens
   await expect(page.locator('[data-case-name="quality=low"]').getByText(/\$0\.025/)).toBeVisible()
   await expect(page.locator('[data-case-name="quality=max"]').getByText(/\$0\.211/)).toBeVisible()
   await expect(page.locator('[data-case-name="quality=ultra（非法值）"]').getByText(/\$0\./)).toHaveCount(0)
   await expect(page.locator(`[data-case-name="${RESPONSE_URL}"]`).getByText(/\$0\./)).toHaveCount(0)
+  await expect(page.locator(`[data-case-name="${UNKNOWN_PARAM}"]`).getByText(/\$0\./)).toHaveCount(0)
 
   const low = await runOne(page, 'complexity=low')
   await expect(low.getByText(/✓ 通过/).first()).toBeVisible()
@@ -383,6 +402,34 @@ test('gpt-image-2.6：对齐 2.5 档位，并核对 complexity / GIF / SVG', asy
   await expect(frame2Row).toContainText('通过')
   expect(mock.seen.at(-1)).toMatchObject({ output_format: 'gif', frame_count: 2, size: '512x512' })
   expect(mock.seen.at(-1).frame_duration_ms).toBeUndefined()
+
+  const unknown = await runOne(page, UNKNOWN_PARAM)
+  await expect(unknown.getByText('✓ 通过 5/5')).toBeVisible()
+  await expect(unknown.getByRole('cell', { name: 'HTTP 400 已拒绝' })).toBeVisible()
+  await expect(unknown.getByRole('cell', { name: "Unknown parameter: 'response_format1'." })).toHaveCount(2)
+  expect(mock.seen.at(-1)).toMatchObject({
+    model: 'gpt-image-2.6-flare',
+    prompt: 'A red square on a white background blinks once and returns to the same pose. Seamless loop.',
+    n: 1,
+    size: '512x512',
+    quality: 'high',
+    output_format: 'gif',
+    frame_count: 2,
+    response_format1: 'url',
+  })
+  expect(mock.seen.at(-1).frame_duration_ms).toBeUndefined()
+
+  behavior.acceptAll = true
+  await unknown.getByRole('button', { name: '▶ 运行此用例' }).click()
+  await expect(unknown.getByText(/✕/).first()).toBeVisible()
+  await expect(unknown.getByRole('cell', { name: /HTTP 200 已出图（渠道接受了官方不支持的参数）/ })).toBeVisible()
+  behavior.acceptAll = false
+
+  behavior.unknownParamCode = 'invalid_value'
+  await unknown.getByRole('button', { name: '▶ 运行此用例' }).click()
+  await expect(unknown.getByText(/✕/).first()).toBeVisible()
+  await expect(unknown.getByRole('row').filter({ hasText: '错误体 · code' })).toContainText('未通过')
+  behavior.unknownParamCode = undefined
 
   const gif = await runOne(page, 'output_format=gif')
   await expect(gif.getByText(/✓ 通过/).first()).toBeVisible()
@@ -476,7 +523,7 @@ test('gpt-image-2.6：对齐 2.5 档位，并核对 complexity / GIF / SVG', asy
   await expect(xhigh.getByRole('row').filter({ hasText: 'quality 回显' })).toContainText('xhigh')
 
   // 同家族 snapshot 不重建、不弹窗
-  await useModel(page, 'openai/gpt-image-2.6-sunburst-2026-11-04', 21)
+  await useModel(page, 'openai/gpt-image-2.6-sunburst-2026-11-04', 22)
   expect(dialogs).toEqual([])
   await expect(page.locator('[data-case-name="output_format=gif"]').getByText(/✓ 通过/).first()).toBeVisible()
 
@@ -484,6 +531,7 @@ test('gpt-image-2.6：对齐 2.5 档位，并核对 complexity / GIF / SVG', asy
   await useModel(page, 'gpt-image-2.5-flare', 14)
   expect(dialogs).toHaveLength(1)
   await expect(page.locator('[data-case-name="output_format=gif"]')).toHaveCount(0)
+  await expect(page.locator(`[data-case-name="${UNKNOWN_PARAM}"]`)).toHaveCount(0)
   await expect(page.locator('[data-case-name="quality=xhigh"]')).toHaveCount(1)
 })
 

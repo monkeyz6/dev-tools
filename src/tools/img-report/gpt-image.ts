@@ -98,6 +98,37 @@ export function imgGptResponseFormatRejected(model: string, responseFormat: unkn
   return imgGptImageFamily(model) != null
 }
 
+/** 官方对未知字段 response_format1 的错误体。message 含句号和单引号。 */
+export const IMG_GPT_UNKNOWN_PARAM_ERROR = {
+  message: "Unknown parameter: 'response_format1'.",
+  type: 'invalid_request_error',
+  param: 'response_format1',
+  code: 'unknown_parameter',
+} as const
+
+/**
+ * gpt-image-2 / 2.5 / 2.6 的请求体自己带了 response_format1。
+ * 值不限：官方拒的是这个键。认不出的型号不下结论。
+ */
+export function imgGptUnknownParamRejected(model: string, body: unknown): boolean {
+  if (imgGptImageFamily(model) == null) return false
+  return !!body && typeof body === 'object' && !Array.isArray(body) && Object.prototype.hasOwnProperty.call(body, 'response_format1')
+}
+
+/** 四字段必须与官方 unknown_parameter 全等。不是 JSON、或 error 不是对象时四行都未通过。 */
+export function imgGptUnknownParamChecks(raw: string): ImgCheck[] {
+  let json: unknown = null
+  try { json = JSON.parse(raw) } catch { /* 不是 JSON */ }
+  const root = json && typeof json === 'object' && !Array.isArray(json) ? json as Record<string, unknown> : null
+  const err = root?.error && typeof root.error === 'object' && !Array.isArray(root.error) ? root.error as Record<string, unknown> : null
+  return (['message', 'type', 'param', 'code'] as const).map(key => {
+    const target = IMG_GPT_UNKNOWN_PARAM_ERROR[key]
+    const got = err?.[key]
+    const actual = !root ? '不是 JSON' : !err ? 'error 缺失或不是对象' : typeof got === 'string' ? (got || '空') : got == null ? '无' : String(got)
+    return { name: `错误体 · ${key}`, target, actual, pass: got === target }
+  })
+}
+
 export function imgParseOpenAiEcho(json: any): ImgOpenAiEcho {
   const str = (v: unknown) => (typeof v === 'string' && v ? v : null)
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)

@@ -14,7 +14,7 @@ import { imgClassify, imgExpectedRejected, imgVerdict } from './img-report/summa
 import { imgCarrierCheck, imgClassifyGeminiPart, imgClassifyOpenAiImage, sniffImageMime } from './img-report/carrier'
 import { IMG_NANO_TIER_TOKENS, imgInteractionChecks, imgParseInteraction } from './img-report/interactions'
 import { imgGenerateContentExtraChecks, imgGenerateContentGrounded, imgGenerateContentImageTokens, imgIsThoughtPart } from './img-report/generate-content'
-import { imgCountGifFrames, imgGptImageChecks, imgGptImageFamily, imgGptQualityRejected, imgGptResponseFormatRejected, imgParseOpenAiEcho, imgPickPriceModel } from './img-report/gpt-image'
+import { imgCountGifFrames, imgGptImageChecks, imgGptImageFamily, imgGptQualityRejected, imgGptResponseFormatRejected, imgGptUnknownParamChecks, imgGptUnknownParamRejected, imgParseOpenAiEcho, imgPickPriceModel } from './img-report/gpt-image'
 import { IMG_MINIMAX_CASES, IMG_MINIMAX_MODEL, IMG_MINIMAX_PRICE_SEED, IMG_MINIMAX_RATE_TIERS, IMG_MINIMAX_STREAM_TIMEOUT_MS, imgMinimaxChecks, imgMinimaxApplyContextIrTargets, imgMinimaxContextIrChecks, imgMinimaxHasSplit, imgMinimaxPath, imgMinimaxQuote, imgMinimaxRates, imgMinimaxRejectChecks, imgMinimaxRequest, imgMinimaxStreamChecks, imgMinimaxTargets, imgMinimaxUrl, imgParseMinimaxContextIr, imgParseMinimaxEcho, imgParseMinimaxSse } from './img-report/minimax'
 import { IMG_SEEDREAM_ARK_CASES, IMG_SEEDREAM_ARK_ENDPOINT, IMG_SEEDREAM_ARK_SLOW_TIMEOUT_MS, IMG_SEEDREAM_ARK_TIMEOUT_MS, IMG_SEEDREAM_FAMILY_LABEL, imgParseSeedreamArkEcho, imgParseSeedreamArkSse, imgSeedreamArkChecks, imgSeedreamArkErrorChecks, imgSeedreamArkRejectChecks, imgSeedreamArkRequest, imgSeedreamArkTargets, imgSeedreamFamily } from './img-report/seedream-ark'
 import type { ImgSeedreamFamily } from './img-report/seedream-ark'
@@ -366,6 +366,7 @@ const IMG_NANO_GENERATE_CONTENT_CASES: ImgCaseDef[] = [
 // 模型名用模型框里的值。矢量不按像素核对尺寸，也不按采样判断透明。
 // GIF 用官方提示词示例：单帧 512，9 帧，每帧 200ms。帧数按 GIF 图像块核对，须等于 frame_count；不核对每帧时长。
 // 9 帧排成 3×3，1024 会合成 3072×3072，超出像素预算。另有一条 frame_count=2：默认是 9，只发 9 证明不了字段被留下。
+// 再在这条合法 GIF 上多写 response_format1：官方应回 unknown_parameter，四字段全等才通过。
 // markup 走 edits：同尺寸透明 PNG，不带 mask。2xx 出图即通过，不核对画面是否跟着标记改。
 const IMG_GPT_XHIGH_MAX: ImgCaseDef[] = [
   { name: 'quality=xhigh', desc: '出图且响应 quality 回显为 xhigh（被悄悄降档会在回显上露出来）', params: { size: '1024x1024', n: 1, quality: 'xhigh' } },
@@ -397,6 +398,7 @@ const IMG_GPT_IMAGE_CASES: Record<ImgGptImageFamily, ImgCaseDef[]> = {
     { name: 'complexity 默认不写', desc: '不传 complexity。官方默认 high：回显 high 通过，回成别的档未通过，没回显只记 info', params: { size: '1024x1024', n: 1, complexityDefault: true } },
     { name: 'output_format=gif', desc: '官方提示词示例：output_format=gif · size=512x512 · quality=high · frame_count=9 · frame_duration_ms=200。文件头须是 GIF，按单帧尺寸核对，帧数按图像块核对且须等于 frame_count。不核对每帧时长', params: { size: '512x512', n: 1, quality: 'high', output_format: 'gif', frame_count: 9, frame_duration_ms: 200 }, prompt: 'A little monkey in an olive-green hooded coat stands in a snowy pine forest at dusk. A wooden cabin glows in the background. The monkey holds a glowing amber paper lantern at chest height, slowly lifts it, looks up and blinks, then lowers it back to its starting pose. Keep the lantern in its hands and the camera still. Make the motion loop smoothly.' },
     { name: 'frame_count=2', desc: 'GIF 帧数取 API reference 允许的 2–16 里、且不是默认 9 的最小值。帧数须等于 2。不发 frame_duration_ms', params: { size: '512x512', n: 1, quality: 'high', output_format: 'gif', frame_count: 2 }, prompt: 'A red square on a white background blinks once and returns to the same pose. Seamless loop.' },
+    { name: 'response_format1（未知参数）', desc: '在 frame_count=2 的合法 GIF 上多写 response_format1=url。只认 4xx，且 error.message / type / param / code 必须全等官方 unknown_parameter。错误体不符或出了图都未通过', params: { size: '512x512', n: 1, quality: 'high', output_format: 'gif', frame_count: 2, response_format1: 'url' }, expect: 'unsupported', prompt: 'A red square on a white background blinks once and returns to the same pose. Seamless loop.' },
     { name: 'output_format=svg', desc: 'output_format=svg · size=1024x1024 · quality=medium · background=transparent · n=1 · svg.model=gpt-6.1-terra。返回体须是 SVG 文档，不按位图像素核对尺寸或透明', params: { size: '1024x1024', n: 1, quality: 'medium', background: 'transparent', output_format: 'svg', svg: { model: 'gpt-6.1-terra' } }, prompt: 'A simple flat vector logo of a wheat sheaf and flour bag, clean lines, two solid colors, no text, transparent background' },
     { name: 'markup 标注', desc: 'edits：浏览器合成 1024×1024 首图，再附一张同尺寸、含透明像素的 PNG 到 markup。不带 mask。HTTP 2xx 且出图即通过，不核对画面是否跟着标记改', params: { size: '1024x1024', n: 1, markup: true }, needRef: true, synthRefs: { count: 1, mime: 'image/png', size: 1024 }, prompt: 'Edit the image using the markup overlay. Change only the marked region.' },
     IMG_GPT_RESPONSE_URL,
@@ -676,8 +678,8 @@ function imgResolveTierKey(type: ImgApiType, body: any): string {
 function imgLookupPrice(model: string, type: ImgApiType, body: any, prices: ImgPrice[]): { usd: number; tier: string; note: string; inputUsd: number } | null {
   // MiniMax 按响应 usage 计，单价在价格表里是美元/百万 token，不能乘张数。
   if (type === 'minimax') return null
-  // response_format=url 是预期拒绝，不按 medium 估价，避免勾选合计里出现一笔像真出图的钱
-  if (type === 'openai' && imgGptResponseFormatRejected(model, body?.response_format)) return null
+  // response_format=url 与未知字段 response_format1 都是预期拒绝，不按 medium 估价
+  if (type === 'openai' && (imgGptResponseFormatRejected(model, body?.response_format) || imgGptUnknownParamRejected(model, body))) return null
   if (!model || !prices.length) return null
   // nano 2.1 带前缀时仍按官方 id。gpt-image 先认模型框原文，没有再去掉前缀和日期。
   const key = imgIsNanoBanana21(model) ? IMG_NANO_BANANA_21 : imgPickPriceModel(model, prices.map(p => p.model))
@@ -721,6 +723,7 @@ function imgBuildPlan(type: ImgApiType, model: string, prompt: string, params: I
     if (params.complexity) body.complexity = params.complexity
     if (params.frame_count != null) body.frame_count = params.frame_count
     if (params.frame_duration_ms != null) body.frame_duration_ms = params.frame_duration_ms
+    if (Object.prototype.hasOwnProperty.call(params, 'response_format1')) body.response_format1 = params.response_format1
     if (params.svg) body.svg = params.svg
     return {
       kind: 'json', endpoint: '/v1/images/generations', method: 'POST',
@@ -994,6 +997,8 @@ function imgDeriveTargets(type: ImgApiType, plan: ImgPlan, params?: ImgCaseParam
     if (imgGptQualityRejected(String(body.model || ''), body.quality)) { t.strictReject = true; t.rejectCheck = 'quality' }
     // 检查名不能用 response_format：能力矩阵把这个旧名归到「返回载体」。与 quality 同时非法时留这条。
     if (imgGptResponseFormatRejected(String(body.model || ''), body.response_format)) { t.strictReject = true; t.rejectCheck = 'response_format=url' }
+    // 未知键 response_format1。与 quality 或 response_format 同时非法时留这条，错误体按这个键核对
+    if (imgGptUnknownParamRejected(String(body.model || ''), body)) { t.strictReject = true; t.rejectCheck = 'response_format1' }
     // SVG 是矢量文档，没有可核对的栅格宽高
     if (String(body.output_format || '').toLowerCase() === 'svg') {
       t.svg = true
@@ -1338,6 +1343,7 @@ function imgBuildChecks(rec: ImgRecord): ImgCheck[] {
     // 官方没承诺的参数被上游 4xx 明确拒绝：算预期结果
     const rows: ImgCheck[] = [{ name: t.rejectCheck || '输出格式', target: t.strictReject ? 'HTTP 4xx 拒绝' : '拒绝或按请求出图', actual: `HTTP ${rec.status} 已拒绝`, pass: true }]
     if (rec.apiType === 'seedreamArk') rows.push(...imgSeedreamArkErrorChecks(rec.rawSnippet || ''))
+    if (t.rejectCheck === 'response_format1') rows.push(...imgGptUnknownParamChecks(rec.rawSnippet || ''))
     return rows
   }
   if (t.strictReject && rec.ok) {

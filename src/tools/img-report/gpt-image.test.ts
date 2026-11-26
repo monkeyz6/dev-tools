@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { imgCountGifFrames, imgGptImageChecks, imgGptImageFamily, imgGptPriceModel, imgGptQualityRejected, imgGptResponseFormatRejected, imgParseOpenAiEcho, imgPickPriceModel } from './gpt-image.ts'
+import { imgCountGifFrames, imgGptImageChecks, imgGptImageFamily, imgGptPriceModel, imgGptQualityRejected, imgGptResponseFormatRejected, imgGptUnknownParamChecks, imgGptUnknownParamRejected, imgParseOpenAiEcho, imgPickPriceModel } from './gpt-image.ts'
 
 describe('imgGptImageFamily', () => {
   it('别名、日期 snapshot、vendor/ 前缀都归入家族', () => {
@@ -75,6 +75,59 @@ describe('imgGptResponseFormatRejected', () => {
     for (const m of ['gpt-image-1.5', 'dall-e-3', 'gpt-image-2.5', 'gpt-image-2.6', '']) {
       assert.equal(imgGptResponseFormatRejected(m, 'url'), false, m)
     }
+  })
+})
+
+const UNKNOWN_PARAM_ERROR = {
+  message: "Unknown parameter: 'response_format1'.",
+  type: 'invalid_request_error',
+  param: 'response_format1',
+  code: 'unknown_parameter',
+}
+
+describe('imgGptUnknownParamRejected', () => {
+  it('三族请求体自带 response_format1 才命中，值不限', () => {
+    for (const m of ['gpt-image-2', 'gpt-image-2-2026-04-21', 'vendor/gpt-image-2.5-flare', 'gpt-image-2.5-sunburst-2026-09-30', 'openai/gpt-image-2.6-flare-2026-11-04', 'GPT-Image-2.6-Sunburst']) {
+      assert.equal(imgGptUnknownParamRejected(m, { response_format1: 'url' }), true, m)
+      assert.equal(imgGptUnknownParamRejected(m, { response_format1: 'b64_json' }), true, m)
+      assert.equal(imgGptUnknownParamRejected(m, { response_format1: '' }), true, m)
+    }
+  })
+  it('没有这个键，原型上的键，或认不出的型号，不下结论', () => {
+    assert.equal(imgGptUnknownParamRejected('gpt-image-2.6-sunburst', { response_format: 'url' }), false)
+    assert.equal(imgGptUnknownParamRejected('gpt-image-2.6-sunburst', {}), false)
+    assert.equal(imgGptUnknownParamRejected('gpt-image-2.6-sunburst', null), false)
+    assert.equal(imgGptUnknownParamRejected('gpt-image-2', Object.create({ response_format1: 'url' })), false)
+    for (const m of ['gpt-image-1.5', 'dall-e-3', 'gpt-image-2.5', 'gpt-image-2.6', '']) {
+      assert.equal(imgGptUnknownParamRejected(m, { response_format1: 'url' }), false, m)
+    }
+  })
+})
+
+describe('imgGptUnknownParamChecks', () => {
+  const byName = (raw: string, name: string) => imgGptUnknownParamChecks(raw).find(c => c.name === name)
+  const official = JSON.stringify({ error: UNKNOWN_PARAM_ERROR })
+
+  it('官方错误体四字段全等才通过', () => {
+    for (const name of ['错误体 · message', '错误体 · type', '错误体 · param', '错误体 · code']) {
+      assert.equal(byName(official, name)?.pass, true, name)
+    }
+  })
+  it('任一字段不符、不是 JSON、或没有 error 对象时对应行未通过', () => {
+    const wrongMessage = JSON.stringify({ error: { ...UNKNOWN_PARAM_ERROR, message: "Unknown parameter: 'response_format'." } })
+    assert.equal(byName(wrongMessage, '错误体 · message')?.pass, false)
+    assert.equal(byName(wrongMessage, '错误体 · code')?.pass, true)
+    const wrongCode = JSON.stringify({ error: { ...UNKNOWN_PARAM_ERROR, code: 'invalid_value' } })
+    assert.equal(byName(wrongCode, '错误体 · code')?.pass, false)
+    assert.equal(byName(wrongCode, '错误体 · type')?.pass, true)
+    const wrongType = JSON.stringify({ error: { ...UNKNOWN_PARAM_ERROR, type: 'server_error' } })
+    assert.equal(byName(wrongType, '错误体 · type')?.pass, false)
+    const wrongParam = JSON.stringify({ error: { ...UNKNOWN_PARAM_ERROR, param: 'response_format' } })
+    assert.equal(byName(wrongParam, '错误体 · param')?.pass, false)
+    assert.equal(byName('not-json', '错误体 · message')?.actual, '不是 JSON')
+    assert.equal(byName('not-json', '错误体 · message')?.pass, false)
+    assert.equal(byName(JSON.stringify({ error: 'nope' }), '错误体 · code')?.actual, 'error 缺失或不是对象')
+    assert.equal(byName(JSON.stringify({}), '错误体 · param')?.pass, false)
   })
 })
 
