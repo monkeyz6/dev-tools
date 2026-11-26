@@ -34,16 +34,35 @@ export function klingNewNonce(rand: number = Math.random()): string {
   return rand.toString(36).slice(2, 8)
 }
 
-/** 左栏 Kling 专属槽位的默认值（可灵官方示例，已核对可匿名访问）。 */
+/**
+ * 左栏 Kling 专属槽位的默认值。
+ * 主体三视图用官方预置「装甲青年」：小猪三视图创建主体会 1201「No available elements were found in the image」。
+ */
 export const KLING_ASSET_DEFAULT_URLS = {
-  elementFront: 'https://p2-kling.klingai.com/kcdn/cdn-kcdn112452/kling-tob-release-note/ch12_6_pink_pig_front_ref.png',
-  elementSide: 'https://p2-kling.klingai.com/kcdn/cdn-kcdn112452/kling-tob-release-note/ch12_6_pink_pig_side_ref.png',
-  elementBack: 'https://p2-kling.klingai.com/kcdn/cdn-kcdn112452/kling-tob-release-note/ch12_6_pink_pig_back_ref.png',
+  elementFront: 'https://p4-kling.klingai.com/bs2/upload-ylab-stunt/kling/element/armerman_1-0130.png?x-kcdn-pid=113274',
+  elementSide: 'https://p4-kling.klingai.com/bs2/upload-ylab-stunt/kling/element/armerman_2.png?x-kcdn-pid=113274',
+  elementBack: 'https://p4-kling.klingai.com/bs2/upload-ylab-stunt/kling/element/armerman_3.png?x-kcdn-pid=113274',
   personFront: '',
   personOther1: '',
   personOther2: '',
   elementVideo: 'https://p2-kling.klingai.com/kcdn/cdn-kcdn112452/kling-tob-release-note/ch12_6_scene_swap_source.mp4',
   voiceAudio: 'https://p2-kling.klingai.com/kcdn/cdn-kcdn112452/kling-qa-test/out.mp3',
+}
+
+/** 曾经写入 videotest-ui 的主体默认图。加载时换掉，手改过的链接不动。 */
+export const KLING_ASSET_LEGACY_URLS: Partial<Record<keyof typeof KLING_ASSET_DEFAULT_URLS, readonly string[]>> = {
+  elementFront: ['https://p2-kling.klingai.com/kcdn/cdn-kcdn112452/kling-tob-release-note/ch12_6_pink_pig_front_ref.png'],
+  elementSide: ['https://p2-kling.klingai.com/kcdn/cdn-kcdn112452/kling-tob-release-note/ch12_6_pink_pig_side_ref.png'],
+  elementBack: ['https://p2-kling.klingai.com/kcdn/cdn-kcdn112452/kling-tob-release-note/ch12_6_pink_pig_back_ref.png'],
+}
+
+/** 空串是人像槽位的默认值，不当成缺失。只有仍等于旧默认图才替换。 */
+export function klingAssetUrlOrDefault(saved: string | undefined, role: keyof typeof KLING_ASSET_DEFAULT_URLS): string {
+  const def = KLING_ASSET_DEFAULT_URLS[role]
+  if (saved == null) return def
+  const trimmed = saved.trim()
+  if ((KLING_ASSET_LEGACY_URLS[role] ?? []).includes(trimmed)) return def
+  return saved
 }
 
 const KLING_ASSET_DESC = 'dev-toolkit 视频接口测试自动创建，可删除'
@@ -447,6 +466,61 @@ export function klingAssetElementStatus(json: any): string {
   return st === 'succeed' ? 'succeeded' : st
 }
 
+/**
+ * 请求写 reference_type，官方查询回在 element_type（image_refer / video_refer）。
+ * 没有 element_type 时再认 reference_type。
+ */
+export function klingAssetRefTypeEcho(element: any): string | null {
+  const typed = typeof element?.element_type === 'string' ? element.element_type.trim() : ''
+  if (typed) return typed
+  const ref = typeof element?.reference_type === 'string' ? element.reference_type.trim() : ''
+  return ref || null
+}
+
+/**
+ * 请求写 tag_list[].tag_id，官方查询回在 tag_list[].id（并带 name）。
+ * 没有数组返回 null（校验记「未返回」）；有数组但读不出 id 返回空串（校验记未通过）。
+ */
+export function klingAssetTagEcho(tagList: unknown): string | null {
+  if (!Array.isArray(tagList)) return null
+  return tagList.map(item => klingAssetIdStr(item?.id) ?? klingAssetIdStr(item?.tag_id)).filter(Boolean).join(',')
+}
+
+/** 账单金额：官方是字符串（"0"、"0.05"），数字同样认。空串和认不出的值不算有。 */
+export function klingAssetAmount(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value.trim()))) return value.trim()
+  return null
+}
+
+/**
+ * 成功单查的任务对象上的账单。字段在任务上，不在 task_result 的音色 / 主体里。
+ * final_unit_deduction 是单价；final_balance_deduction 里是 quota 与 list_price。
+ */
+export function klingAssetBill(json: any): { unit: string | null; quota: string | null; listPrice: string | null } {
+  const task = klingAssetTask(json)
+  const balance = task?.final_balance_deduction
+  return {
+    unit: klingAssetAmount(task?.final_unit_deduction),
+    quota: klingAssetAmount(balance?.quota),
+    listPrice: klingAssetAmount(balance?.list_price),
+  }
+}
+
+/**
+ * 账单只认这一次可信单查（2xx 且 code=0、task_id 对得上）。
+ * 不可信就不写：不能拿更早一次带 task_result 的快照顶上。空 task_result 仍读任务上的字段。
+ */
+export function klingAssetBillTargets(json: any, trusted: boolean): { billUnit?: string; billQuota?: string; billListPrice?: string } {
+  if (!trusted) return {}
+  const bill = klingAssetBill(json)
+  const out: { billUnit?: string; billQuota?: string; billListPrice?: string } = {}
+  if (bill.unit != null) out.billUnit = bill.unit
+  if (bill.quota != null) out.billQuota = bill.quota
+  if (bill.listPrice != null) out.billListPrice = bill.listPrice
+  return out
+}
+
 /** 资源 id：voice 看 voice_id，element 看 element_id（klingParseJson 已保字符串精度）。 */
 export function klingAssetResourceId(json: any, kind: string): string | null {
   const item = kind === 'kling-voice-create' ? klingAssetVoice(json) : klingAssetElement(json)
@@ -601,10 +675,10 @@ export function klingAssetBuildPlan(
       desc: id === 'kling:reject-element-desc' ? KLING_DESC_101 : undefined,
       refType: 'image_refer',
       imageList: read.list,
-      tag: 'o_108',
+      tag: 'o_102',
     })
     if (id === 'kling:element-image') {
-      targets.wantResTag = 'o_108'
+      targets.wantResTag = 'o_102'
       targets.wantResRefType = 'image_refer'
       targets.wantResDesc = KLING_ASSET_DESC
     }
@@ -678,7 +752,7 @@ export function klingAssetBuildPlan(
         frontal_image: front,
         refer_images: [side, back, side, back].filter(Boolean).map(u => ({ image_url: u })),
       },
-      tag: 'o_108',
+      tag: 'o_102',
     })
     return ok(klingPlanShell('POST', KLING_ELEMENT_CREATE_PATH, body),
       absent.length ? `${absent.join(' / ')} URL（左栏为空，不发送）` : null)
@@ -709,7 +783,7 @@ export function klingAssetBuildPlan(
       const elementId = slot?.elementId || ''
       contents.push({ type: 'element', element_id: elementId || '{{element_id}}', id: 'element_1' })
       if (!elementId) {
-        missing = id === 'kling:omni-element' ? '本轮多图主体尚未创建（先跑「主体 · 多图（小猪）」，不发送）'
+        missing = id === 'kling:omni-element' ? '本轮多图主体尚未创建（先跑「主体 · 多图」，不发送）'
           : id === 'kling:omni-element-voice' ? '本轮绑音色主体尚未创建（先跑「主体 · 多图 · 绑音色」，不发送）'
             : '本轮视频主体尚未创建（先跑「主体 · 视频」，不发送）'
       }
@@ -894,6 +968,21 @@ export function klingAssetBuildChecks(rec: VideoRecord): VideoCheck[] {
     pass: succeeded && queryCode === 0 && !mism && (!isCreate || t.queryTaskSeen === true),
   })
 
+  // 账单只在成功单查的任务上。任务没成功时不另记一条「无账单」，状态行已经说明原因
+  if (isCreate && succeeded && queryCode === 0 && !mism && t.queryTaskSeen === true) {
+    const unit = str(t.billUnit) || ''
+    const quota = str(t.billQuota) || ''
+    const listPrice = str(t.billListPrice) || ''
+    checks.push({ name: 'final_unit_deduction', target: '数字', actual: unit || '无', pass: !!unit })
+    const parts = [quota ? `quota ${quota}` : '', listPrice ? `list_price ${listPrice}` : ''].filter(Boolean)
+    checks.push({
+      name: 'final_balance_deduction',
+      target: 'quota 与 list_price',
+      actual: parts.length ? parts.join(' · ') : '无',
+      pass: !!quota && !!listPrice,
+    })
+  }
+
   if (rec.kind === 'kling-voice-create') {
     checks.push({ name: 'voice_id', target: '非空', actual: str(t.voiceId) || '无', pass: !!str(t.voiceId) })
     const wantName = str(t.resName) || ''
@@ -916,7 +1005,8 @@ export function klingAssetBuildChecks(rec: VideoRecord): VideoCheck[] {
     const owned = str(t.resOwnedByEcho) || ''
     checks.push({ name: 'owned_by', target: '非 kling', actual: owned || '无', pass: !!owned && owned.toLowerCase() !== 'kling' })
     const wantTag = str(t.wantResTag) || ''
-    const tagsEcho = str(t.resTagsEcho)
+    // 空串是「返回了 tag_list 但没有 id」：不能当成没返回，否则官方的 {id} 被读丢时会记成提示通过
+    const tagsEcho = typeof t.resTagsEcho === 'string' ? t.resTagsEcho : null
     if (wantTag) {
       if (tagsEcho == null) {
         checks.push({ name: 'tag_list', target: `含 ${wantTag}`, actual: '未返回 tag_list', pass: true, info: true })

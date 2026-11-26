@@ -23,9 +23,9 @@ const PRESET_VOICE_ID = 'preset-voice-1'
 const AUTO_VOICE_ID = 'auto-voice-1'
 const VIDEO_OUTPUT_ID = '912345678901234567'
 const ELEMENT_VIDEO_URL = 'https://p2-kling.klingai.com/kcdn/cdn-kcdn112452/kling-tob-release-note/ch12_6_scene_swap_source.mp4'
-const PIG_FRONT = 'https://p2-kling.klingai.com/kcdn/cdn-kcdn112452/kling-tob-release-note/ch12_6_pink_pig_front_ref.png'
-const PIG_SIDE = 'https://p2-kling.klingai.com/kcdn/cdn-kcdn112452/kling-tob-release-note/ch12_6_pink_pig_side_ref.png'
-const PIG_BACK = 'https://p2-kling.klingai.com/kcdn/cdn-kcdn112452/kling-tob-release-note/ch12_6_pink_pig_back_ref.png'
+const EL_FRONT = 'https://p4-kling.klingai.com/bs2/upload-ylab-stunt/kling/element/armerman_1-0130.png?x-kcdn-pid=113274'
+const EL_SIDE = 'https://p4-kling.klingai.com/bs2/upload-ylab-stunt/kling/element/armerman_2.png?x-kcdn-pid=113274'
+const EL_BACK = 'https://p4-kling.klingai.com/bs2/upload-ylab-stunt/kling/element/armerman_3.png?x-kcdn-pid=113274'
 const VOICE_AUDIO = 'https://p2-kling.klingai.com/kcdn/cdn-kcdn112452/kling-qa-test/out.mp3'
 
 // Flash 下整批隐藏（✱）的管理用例
@@ -155,7 +155,7 @@ test('Kling 主体/音色管理链路：创建 → 引用 → 删除串行通过
         }
         await fulfillCors(route, {
           status: 200,
-          body: `{"code":0,"message":"SUCCEED","request_id":"req-vq","data":{"task_id":"${VOICE_TASK_ID}","task_status":"succeed","task_info":{"external_task_id":"${voiceExtId}"},"task_result":{"voices":[{"voice_id":"${VOICE_ID}","voice_name":"${voiceName}","trial_url":"https://cdn.example/voice.mp3","owned_by":"user"}]}}}`,
+          body: `{"code":0,"message":"SUCCEED","request_id":"req-vq","data":{"task_id":"${VOICE_TASK_ID}","task_status":"succeed","task_info":{"external_task_id":"${voiceExtId}"},"final_unit_deduction":"0.05","final_balance_deduction":{"quota":"0","list_price":"0"},"task_result":{"voices":[{"voice_id":"${VOICE_ID}","voice_name":"${voiceName}","trial_url":"https://cdn.example/voice.mp3","owned_by":"user"}]}}}`,
         })
         return
       }
@@ -214,7 +214,7 @@ test('Kling 主体/音色管理链路：创建 → 引用 → 删除串行通过
         const voiceInfo = isVideoEl ? `,"element_voice_info":{"voice_id":"${AUTO_VOICE_ID}","voice_name":"自动音色","trial_url":"https://cdn.example/auto.mp3","owned_by":"987654"}` : ''
         await fulfillCors(route, {
           status: 200,
-          body: `{"code":0,"message":"SUCCEED","request_id":"req-eq","data":{"task_id":"${elTaskId}","task_status":"succeed","task_info":{"external_task_id":"${elExtId}"},"task_result":{"elements":[{"element_id":${elId},"element_name":"${elName}","element_description":"dev-toolkit 视频接口测试自动创建，可删除","reference_type":"${isVideoEl ? 'video_refer' : 'image_refer'}","tag_list":[{"tag_id":"${isVideoEl ? 'o_102' : 'o_108'}"}],"owned_by":"user","status":"${st}","element_image_list":{"frontal_image":"${PIG_FRONT}","refer_images":[{"image_url":"${PIG_SIDE}"},{"image_url":"${PIG_BACK}"}]}${voiceInfo}}]}}}`,
+          body: `{"code":0,"message":"SUCCEED","request_id":"req-eq","data":{"task_id":"${elTaskId}","task_status":"succeed","task_info":{"external_task_id":"${elExtId}"},"final_unit_deduction":"0","final_balance_deduction":{"quota":"0","list_price":"0"},"task_result":{"elements":[{"element_id":${elId},"element_name":"${elName}","element_description":"dev-toolkit 视频接口测试自动创建，可删除","element_type":"${isVideoEl ? 'video_refer' : 'image_refer'}","tag_list":[{"id":"o_102","name":"人物","description":"None"}],"owned_by":"user","status":"${st}","element_image_list":{"frontal_image":"${EL_FRONT}","refer_images":[{"image_url":"${EL_SIDE}"},{"image_url":"${EL_BACK}"}]}${voiceInfo}}]}}}`,
         })
         return
       }
@@ -282,6 +282,7 @@ test('Kling 主体/音色管理链路：创建 → 引用 → 删除串行通过
             ? { task_id: CODE_TASK_ID, task_status: 'submitted', task_info: { external_task_id: String(body?.external_task_id || '') } }
             : {
               task_id: VOICE_TASK_ID, task_status: 'succeed', task_info: { external_task_id: String(body?.external_task_id || '') },
+              final_unit_deduction: '0.05', final_balance_deduction: { quota: '0', list_price: '0' },
               task_result: { voices: [{ voice_id: VOICE_ID, voice_name: String(body?.voice_name || ''), trial_url: 'https://cdn.example/voice.mp3', owned_by: 'user' }] },
             },
         }),
@@ -398,18 +399,18 @@ test('Kling 主体/音色管理链路：创建 → 引用 → 删除串行通过
   await expect(codeRow.getByText('✓ 已拒绝')).toHaveCount(0)
   await expect(codeRow.getByText('✕ 未被拒绝')).toHaveCount(0)
 
-  // 主体 · 多图（小猪）
-  await runNamedCase(page, '主体 · 多图（小猪）')
-  await expect(page.locator('[data-case-name="主体 · 多图（小猪）"]').getByText(/✓ 通过/)).toBeVisible({ timeout: 30_000 })
+  // 主体 · 多图
+  await runNamedCase(page, '主体 · 多图')
+  await expect(page.locator('[data-case-name="主体 · 多图"]').getByText(/✓ 通过/)).toBeVisible({ timeout: 30_000 })
   const elPost = posts.find(item => new URL(item.url).pathname === '/kling/v1/general/advanced-custom-elements')
   expect(elPost?.body.element_name).toMatch(/^vt-el-[0-9a-z]{1,8}$/)
   expect(elPost?.body.reference_type).toBe('image_refer')
-  expect(elPost?.body.element_image_list.frontal_image).toBe(PIG_FRONT)
+  expect(elPost?.body.element_image_list.frontal_image).toBe(EL_FRONT)
   expect(elPost?.body.element_image_list.refer_images).toEqual([
-    { image_url: PIG_SIDE },
-    { image_url: PIG_BACK },
+    { image_url: EL_SIDE },
+    { image_url: EL_BACK },
   ])
-  expect(elPost?.body.tag_list).toEqual([{ tag_id: 'o_108' }])
+  expect(elPost?.body.tag_list).toEqual([{ tag_id: 'o_102' }])
   expect(gets.some(u => u === `https://api.ainowork.ai/kling/v1/general/advanced-custom-elements/${ELEMENT_TASK_ID}`)).toBeTruthy()
   // external 复查要走 external_task_id 路径，不是系统 task_id
   expect(gets.some(u => u === `https://api.ainowork.ai/kling/v1/general/advanced-custom-elements/${elementExtId}`)).toBeTruthy()
@@ -505,7 +506,7 @@ test('Kling 管理用例在 Flash 下整批隐藏、删除音色仍在；切 See
   }
   await expect(page.locator('[data-case-name="清理 · 删除音色"]')).toBeVisible()
   await expect(page.locator('[data-case-name="清理 · 删除主体"]')).toBeVisible()
-  await expect(page.locator('[data-case-name="主体 · 多图（小猪）"]')).toBeVisible()
+  await expect(page.locator('[data-case-name="主体 · 多图"]')).toBeVisible()
 
   await selectOption(page, '接口类型', 'Seedance 火山原生')
   for (const slot of KLING_SLOTS) {

@@ -26,7 +26,7 @@ export function videoWorkbenchExpect(hasResult: boolean, stored: VideoExpect | u
   return live
 }
 
-const VIDEO_CAPABILITY_ORDER = ['request', 'task', 'prompt', 'taskType', 'videoUrl', 'officialHost', 'probe', 'resolution', 'duration', 'ratio', 'audio', 'echo', 'watermark', 'usage', 'external', 'taskList', 'lastFrame', 'draft', 'reject', 'material', 'voice', 'element', 'resource', 'assetList', 'cleanup'] as const
+const VIDEO_CAPABILITY_ORDER = ['request', 'task', 'prompt', 'taskType', 'videoUrl', 'officialHost', 'probe', 'resolution', 'duration', 'ratio', 'audio', 'echo', 'watermark', 'usage', 'external', 'taskList', 'lastFrame', 'draft', 'reject', 'material', 'voice', 'element', 'resource', 'bill', 'assetList', 'cleanup'] as const
 const VIDEO_CAPABILITY_LABEL: Record<string, string> = {
   request: '接口连通',
   task: '任务成功',
@@ -53,6 +53,7 @@ const VIDEO_CAPABILITY_LABEL: Record<string, string> = {
   resource: '资源归属',
   assetList: '资源列表',
   cleanup: '资源清理',
+  bill: '账单',
 }
 
 function videoCapabilityKey(rawName: string): string | null {
@@ -81,6 +82,7 @@ function videoCapabilityKey(rawName: string): string | null {
   if (rawName.startsWith('element_') || rawName === 'reference_type' || rawName === 'tag_list') return 'element'
   if (rawName === '自定义列表' || rawName === '官方列表') return 'assetList'
   if (rawName === '删除主体' || rawName === '删除音色') return 'cleanup'
+  if (rawName === 'final_unit_deduction' || rawName === 'final_balance_deduction') return 'bill'
   return null
 }
 

@@ -120,7 +120,7 @@ export function klingCapabilityHint(model: string, caseId?: string): string {
 export const KLING_CASE_DEFS: VideoCaseDef[] = [
   {
     id: 'kling:voice-create', name: '音色 · 创建（voice_url）', kind: 'kling-voice-create', expect: 'success',
-    desc: 'POST /v1/general/custom-voices。voice_name 每次运行 vt-vc-<6位>，voice_url 取左栏音色音频，带 external_task_id。创建后轮询单查直到 succeed，核对 voice_id / voice_name / trial_url / owned_by，再用 external_task_id 复查 task_id 与 voice_id。Flash 隐藏',
+    desc: 'POST /v1/general/custom-voices。voice_name 每次运行 vt-vc-<6位>，voice_url 取左栏音色音频，带 external_task_id。创建后轮询单查直到 succeed，核对 voice_id / voice_name / trial_url / owned_by，以及任务上的 final_unit_deduction 与 final_balance_deduction（quota、list_price），再用 external_task_id 复查 task_id 与 voice_id。Flash 隐藏',
     params: {},
   },
   {
@@ -134,8 +134,8 @@ export const KLING_CASE_DEFS: VideoCaseDef[] = [
     params: {},
   },
   {
-    id: 'kling:element-image', name: '主体 · 多图（小猪）', kind: 'kling-element-create', expect: 'success',
-    desc: 'POST /v1/general/advanced-custom-elements。reference_type=image_refer，frontal_image + refer_images 取左栏主体正面 / 侧面 / 背面（默认小猪三视图，refer 至少 1 张），tag o_108，不绑音色。轮询到 succeed 后核对回显，再用 external_task_id 复查',
+    id: 'kling:element-image', name: '主体 · 多图', kind: 'kling-element-create', expect: 'success',
+    desc: 'POST /v1/general/advanced-custom-elements。reference_type=image_refer，frontal_image + refer_images 取左栏主体正面 / 侧面 / 背面（默认官方装甲青年三视图，refer 至少 1 张），tag o_102，不绑音色。轮询到 succeed 后核对回显（响应里类型在 element_type、标签在 tag_list[].id）和任务上的账单字段，再用 external_task_id 复查',
     params: {},
   },
   {
@@ -145,7 +145,7 @@ export const KLING_CASE_DEFS: VideoCaseDef[] = [
   },
   {
     id: 'kling:element-video', name: '主体 · 视频', kind: 'kling-element-create', expect: 'success',
-    desc: 'reference_type=video_refer，refer_videos 取左栏主体视频（默认官方示例，自带人声），tag o_102。element_voice_info 只记提示；有非官方 voice_id 时记进会话留给清理',
+    desc: 'reference_type=video_refer，refer_videos 取左栏主体视频（默认官方示例）。tag o_102。官方示例有声视频的成功响应没有 element_voice_info；若响应带了非官方 voice_id，只记提示并留给清理',
     params: {},
   },
   {
@@ -206,7 +206,7 @@ export const KLING_CASE_DEFS: VideoCaseDef[] = [
   },
   {
     id: 'kling:omni-element', name: '全能参考 · 多图主体 · 720p · 5s', kind: 'kling-omni-ref', expect: 'success',
-    desc: 'POST /omni-video/{模型}。contents 里 {type:element, element_id} 引用本轮「主体 · 多图（小猪）」（@element_1）。720p · 16:9 · 5s。主体没建出则不发送',
+    desc: 'POST /omni-video/{模型}。contents 里 {type:element, element_id} 引用本轮「主体 · 多图」（@element_1）。720p · 16:9 · 5s。主体没建出则不发送',
     prompt: '@element_1 在草地上开心地蹦跳，镜头缓慢跟随。',
     params: { resolution: '720p', ratio: '16:9', duration: 5 },
   },
@@ -218,7 +218,7 @@ export const KLING_CASE_DEFS: VideoCaseDef[] = [
   },
   {
     id: 'kling:omni-element-video', name: '全能参考 · 视频主体', kind: 'kling-omni-ref', expect: 'success',
-    desc: '引用本轮视频主体的 element_id。视频主体自带音色，Flash 也隐藏',
+    desc: '引用本轮视频主体的 element_id。Flash 也隐藏',
     prompt: '@element_1 在客厅里向镜头挥手并微笑。',
     params: { resolution: '720p', ratio: '16:9', duration: 5 },
   },

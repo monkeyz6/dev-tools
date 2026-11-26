@@ -5,8 +5,9 @@ import type { VideoRecord } from './types.ts'
 import {
   KLING_ASSET_DEFAULT_URLS, KLING_ELEMENT_DELETE_PATH, KLING_NONCE_PLACEHOLDER,
   KLING_VOICE_CREATE_PATH, KLING_VOICE_DELETE_PATH,
-  klingAssetBuildChecks, klingAssetBuildPlan, klingAssetElementStatus, klingAssetExternalId, klingAssetListItems,
-  klingAssetPresets, klingAssetQueryEndpoint, klingAssetResourceId, klingAssetStatus, klingAssetTaskId, klingAssetTaskMsg,
+  klingAssetBill, klingAssetBillTargets, klingAssetBuildChecks, klingAssetBuildPlan, klingAssetElementStatus, klingAssetExternalId, klingAssetListItems,
+  klingAssetIdStr, klingAssetPresets, klingAssetQueryEndpoint, klingAssetRefTypeEcho, klingAssetResourceId, klingAssetStatus, klingAssetTagEcho, klingAssetTaskId, klingAssetTaskMsg,
+  klingAssetUrlOrDefault,
   klingBoundSession, klingChannelSig, klingDeleteSendItems, klingElementAutoVoiceId, klingFillPreviewSession, klingIsAssetKind, klingIsDeleteKind, klingIsManagementKind, klingNewNonce, klingParseJson, klingAssetWantFromBody, klingStringifyIds,
   klingFormatBody, klingQuoteBigIds, klingSessionApply, klingSessionEmpty, klingSessionFromSnapshot, klingStampAssetBody,
 } from './kling-assets.ts'
@@ -134,17 +135,17 @@ describe('klingAssetBuildPlan · 音色与主体创建', () => {
     assert.match(noAudio.missing || '', /音色音频/)
   })
 
-  it('多图主体：image_refer + frontal + refer_images，tag o_108，refer 至少 1 张', () => {
+  it('多图主体：image_refer + frontal + refer_images，tag o_102，refer 至少 1 张', () => {
     const built = klingAssetBuildPlan(def('kling:element-image'), 'kling-4.0', '海浪', urls, null)
     assert.equal(built.missing, null)
     const body = built.plan.body as any
     assert.equal(body.reference_type, 'image_refer')
     assert.equal(body.element_image_list.frontal_image, urls.elementFront)
     assert.deepEqual(body.element_image_list.refer_images, [{ image_url: urls.elementSide }, { image_url: urls.elementBack }])
-    assert.deepEqual(body.tag_list, [{ tag_id: 'o_108' }])
+    assert.deepEqual(body.tag_list, [{ tag_id: 'o_102' }])
     assert.equal(body.element_voice_id, undefined)
     assert.equal(body.external_task_id, KLING_EXTERNAL_TASK_PLACEHOLDER)
-    assert.equal(built.targets.wantResTag, 'o_108')
+    assert.equal(built.targets.wantResTag, 'o_102')
 
     const noRefer = klingAssetBuildPlan(def('kling:element-image'), 'kling-4.0', '海浪', { ...urls, elementSide: '', elementBack: '' }, null)
     assert.match(noRefer.missing || '', /主体侧面/)
@@ -380,6 +381,21 @@ describe('kling 管理响应解析', () => {
     assert.equal(klingAssetPresets({ data: [] }).hasOwned, false)
     assert.equal(klingAssetPresets({ data: [{ element_id: 'e-1', owned_by: 'kling' }] }).hasOwned, true)
     assert.equal(klingAssetPresets({ data: null }).rows, null)
+    // 官方列表每项是任务，owned_by / voice_id / element_id 在 task_result 里
+    const officialBody = {
+      code: 0,
+      data: [{
+        task_id: '829824269219016728',
+        task_status: 'succeed',
+        task_result: { voices: [{ voice_id: '829824295735410756', voice_name: '钓系女友', owned_by: 'kling', status: 'succeed' }] },
+      }, {
+        task_id: '173',
+        task_status: 'succeed',
+        task_result: { elements: [{ element_id: 173, element_name: '灵小兰', element_type: 'video_refer', owned_by: 'kling', status: 'succeed' }] },
+      }],
+    }
+    assert.deepEqual(klingAssetPresets(officialBody), { rows: 2, hasOwned: true, firstId: '829824295735410756' })
+    assert.deepEqual(klingAssetPresets({ code: 0, data: [officialBody.data[1]] }), { rows: 1, hasOwned: true, firstId: '173' })
   })
 })
 
@@ -591,6 +607,7 @@ describe('klingAssetBuildChecks', () => {
     externalQueryTaskId: 'task-1', externalQueryExternalId: 'vt-1', externalQueryResId: 'v-1',
     klingCode: 0, queryCode: 0, externalQueryCode: 0, queryTaskSeen: true,
     resName: 'vt-vc-ab12cd', voiceId: 'v-1', resNameEcho: 'vt-vc-ab12cd', resTrialUrlEcho: 'https://cdn.example/v.mp3', resOwnedByEcho: 'user',
+    billUnit: '0.05', billQuota: '0', billListPrice: '0',
   }
 
   it('音色创建成功：回显 + 外部复查全过', () => {
@@ -603,6 +620,15 @@ describe('klingAssetBuildChecks', () => {
     assert.equal(checks.find(c => c.name === 'voice_name')?.pass, true)
     assert.equal(checks.find(c => c.name === 'trial_url')?.pass, true)
     assert.equal(checks.find(c => c.name === 'owned_by')?.pass, true)
+    assert.equal(checks.find(c => c.name === 'final_unit_deduction')?.pass, true)
+    assert.equal(checks.find(c => c.name === 'final_balance_deduction')?.actual, 'quota 0 · list_price 0')
+    const noBill = klingAssetBuildChecks(rec({ targets: { ...voiceEcho, billUnit: null, billQuota: null, billListPrice: null } }))
+    assert.equal(noBill.find(c => c.name === 'final_unit_deduction')?.pass, false)
+    assert.equal(noBill.find(c => c.name === 'final_balance_deduction')?.pass, false)
+    // 任务没成功时不另加账单行
+    const taskFailed = klingAssetBuildChecks(rec({ taskStatus: 'failed', targets: { ...voiceEcho } }))
+    assert.equal(taskFailed.find(c => c.name === '任务状态')?.pass, false)
+    assert.equal(taskFailed.find(c => c.name === 'final_unit_deduction'), undefined)
     const extFail = klingAssetBuildChecks(rec({ targets: { ...voiceEcho, externalQueryTaskId: 'other' } }))
     assert.equal(extFail.find(c => c.name === 'external_task_ids')?.pass, false)
     // 外查返回的资源 id 与 task_id 路径已确认的不一致：检查挂掉（实现上不许顶掉原 id）
@@ -610,8 +636,6 @@ describe('klingAssetBuildChecks', () => {
     assert.equal(resConflict.find(c => c.name === 'external_task_ids')?.pass, false)
     const ownedKling = klingAssetBuildChecks(rec({ targets: { ...voiceEcho, resOwnedByEcho: 'kling' } }))
     assert.equal(ownedKling.find(c => c.name === 'owned_by')?.pass, false)
-    const taskFailed = klingAssetBuildChecks(rec({ taskStatus: 'failed', targets: { ...voiceEcho } }))
-    assert.equal(taskFailed.find(c => c.name === '任务状态')?.pass, false)
   })
 
   it('创建的业务 code 进校验：提交 / 单查 / external 复查 code 非 0 或未回都记未通过', () => {
@@ -676,6 +700,7 @@ describe('klingAssetBuildChecks', () => {
         resRefTypeEcho: 'image_refer', wantResRefType: 'image_refer', resStatusEcho: 'succeeded', resOwnedByEcho: 'user',
         wantResTag: 'o_102', resTagsEcho: 'o_102,o_108',
         wantElementVoiceId: 'v-1', resVoiceIdEcho: 'v-1',
+        billUnit: '0', billQuota: '0', billListPrice: '0',
       },
     }))
     assert.equal(checks.filter(c => !c.info).every(c => c.pass), true)
@@ -687,6 +712,7 @@ describe('klingAssetBuildChecks', () => {
         resName: 'vt-el-x', elementId: 'e-3', resNameEcho: 'vt-el-x', wantResDesc: 'd', resDescEcho: 'd',
         resRefTypeEcho: 'video_refer', wantResRefType: 'video_refer', resStatusEcho: 'succeeded', resOwnedByEcho: 'user',
         wantResTag: 'o_102', resVoiceInfoEcho: 'vv-2 · user',
+        billUnit: '0', billQuota: '0', billListPrice: '0',
       },
     }))
     const tagInfo = videoEl.find(c => c.name === 'tag_list')
@@ -704,8 +730,71 @@ describe('klingAssetBuildChecks', () => {
     assert.equal(mk('o_102,o_108')?.pass, true)
     assert.equal(mk('o_108,o_102,o_999')?.pass, true)
     assert.equal(mk('o_102')?.pass, false)
-    // 回显缺 tag_list 字段时走「未返回」提示分支
-    assert.equal(mk('')?.info, true)
+    // 返回了 tag_list 但读不出 id：空串记未通过，不能当成没返回
+    assert.equal(mk('')?.pass, false)
+    assert.equal(mk('')?.info, undefined)
+    assert.equal(mk('')?.actual, '空')
+    const missing = klingAssetBuildChecks(rec({
+      kind: 'kling-element-create', caseId: 'kling:element-image',
+      targets: { wantResTag: 'o_102,o_108' },
+    })).find(c => c.name === 'tag_list')
+    assert.equal(missing?.info, true)
+    assert.equal(missing?.actual, '未返回 tag_list')
+  })
+
+  it('官方主体回显：element_type 与 tag_list[].id，旧字段仍认', () => {
+    const official = {
+      element_id: 327469432062148,
+      element_name: 'yaak-多图主体',
+      element_type: 'image_refer',
+      owned_by: '942542316484035785',
+      status: 'succeed',
+      tag_list: [{ id: 'o_102', name: '人物', description: 'None' }],
+      element_voice_info: { voice_id: '953334675228465147', owned_by: '942542316484035785' },
+    }
+    assert.equal(klingAssetRefTypeEcho(official), 'image_refer')
+    assert.equal(klingAssetTagEcho(official.tag_list), 'o_102')
+    assert.equal(klingAssetIdStr(official.element_id), '327469432062148')
+    // element_type 优先于 reference_type；没有类型字段才回落到 reference_type
+    assert.equal(klingAssetRefTypeEcho({ element_type: 'video_refer', reference_type: 'image_refer' }), 'video_refer')
+    assert.equal(klingAssetRefTypeEcho({ reference_type: 'image_refer' }), 'image_refer')
+    assert.equal(klingAssetRefTypeEcho({}), null)
+    assert.equal(klingAssetTagEcho([{ tag_id: 'o_102' }]), 'o_102')
+    assert.equal(klingAssetTagEcho([{ name: '人物' }]), '')
+    assert.equal(klingAssetTagEcho(undefined), null)
+  })
+
+  it('账单读任务上的单价和余额扣减，字符串与数字都认', () => {
+    const bill = klingAssetBill({
+      code: 0,
+      data: {
+        task_id: '954069293908886416',
+        task_status: 'succeed',
+        final_unit_deduction: '0.05',
+        final_balance_deduction: { quota: '0', list_price: 0 },
+        task_result: { voices: [{ voice_id: 'v-1' }] },
+      },
+    })
+    assert.deepEqual(bill, { unit: '0.05', quota: '0', listPrice: '0' })
+    assert.deepEqual(klingAssetBill({ data: { task_id: 't', final_unit_deduction: '', final_balance_deduction: {} } }), {
+      unit: null, quota: null, listPrice: null,
+    })
+    assert.deepEqual(klingAssetBill(null), { unit: null, quota: null, listPrice: null })
+    // 成功单查可以没有 task_result，账单仍在任务上；不可信的正文不采用
+    const bare = {
+      data: { task_id: 't', task_status: 'succeed', task_result: {}, final_unit_deduction: '0.05', final_balance_deduction: { quota: '1', list_price: '2' } },
+    }
+    assert.deepEqual(klingAssetBillTargets(bare, true), { billUnit: '0.05', billQuota: '1', billListPrice: '2' })
+    assert.deepEqual(klingAssetBillTargets(bare, false), {})
+  })
+
+  it('旧的小猪默认图加载时换成装甲青年，手改过的链接不动', () => {
+    const pig = 'https://p2-kling.klingai.com/kcdn/cdn-kcdn112452/kling-tob-release-note/ch12_6_pink_pig_front_ref.png'
+    assert.equal(klingAssetUrlOrDefault(undefined, 'elementFront'), KLING_ASSET_DEFAULT_URLS.elementFront)
+    assert.match(klingAssetUrlOrDefault(pig, 'elementFront'), /armerman_1-0130\.png/)
+    assert.equal(klingAssetUrlOrDefault('https://img.example/mine.png', 'elementFront'), 'https://img.example/mine.png')
+    assert.equal(klingAssetUrlOrDefault('', 'personFront'), '')
+    assert.equal(klingAssetUrlOrDefault(undefined, 'personFront'), '')
   })
 
   it('自定义列表：找不到时本页没满记未通过、满了记提示', () => {

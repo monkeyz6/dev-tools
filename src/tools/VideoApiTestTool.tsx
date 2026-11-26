@@ -37,8 +37,9 @@ import {
   videoIsKlingPreset, videoKlingPath, videoKlingUrl, videoLooksLikeKlingModel,
 } from './video-report/kling'
 import {
-  KLING_ASSET_DEFAULT_URLS, KLING_ELEMENT_DELETE_PATH, KLING_VOICE_DELETE_PATH,
-  klingAssetBuildChecks, klingAssetBuildPlan, klingAssetElement, klingAssetElements, klingAssetExternalId, klingAssetIdStr, klingAssetListItems, klingAssetWantFromBody,
+  KLING_ELEMENT_DELETE_PATH, KLING_VOICE_DELETE_PATH,
+  klingAssetRefTypeEcho, klingAssetTagEcho, klingAssetUrlOrDefault,
+  klingAssetBillTargets, klingAssetBuildChecks, klingAssetBuildPlan, klingAssetElement, klingAssetElements, klingAssetExternalId, klingAssetIdStr, klingAssetListItems, klingAssetWantFromBody,
   klingAssetPresets, klingAssetQueryEndpoint, klingAssetResourceId, klingAssetStatus, klingAssetTaskId, klingAssetTaskMsg, klingAssetVoice,
   klingBoundSession, klingChannelSig, klingDeleteSendItems, klingElementAutoVoiceId, klingElementQueryEndpoint, klingFillPreviewSession, klingIsAssetKind, klingIsDeleteKind, klingIsManagementKind, klingStringifyIds,
   klingFormatBody, klingNewNonce, klingParseJson, klingQuoteBigIds, klingSessionApply, klingSessionEmpty, klingSessionFromSnapshot, klingStampAssetBody,
@@ -1049,14 +1050,14 @@ function VideoApiTestTool() {
       refVideo: videoUrlOrDefault(ui0.refVideo, 'refVideo'),
       refAudio: videoUrlOrDefault(ui0.refAudio, 'refAudio'),
       sensitiveFace: videoUrlOrDefault(ui0.sensitiveFace, 'sensitiveFace'),
-      elementFront: ui0.elementFront ?? KLING_ASSET_DEFAULT_URLS.elementFront,
-      elementSide: ui0.elementSide ?? KLING_ASSET_DEFAULT_URLS.elementSide,
-      elementBack: ui0.elementBack ?? KLING_ASSET_DEFAULT_URLS.elementBack,
-      personFront: ui0.personFront ?? KLING_ASSET_DEFAULT_URLS.personFront,
-      personOther1: ui0.personOther1 ?? KLING_ASSET_DEFAULT_URLS.personOther1,
-      personOther2: ui0.personOther2 ?? KLING_ASSET_DEFAULT_URLS.personOther2,
-      elementVideo: ui0.elementVideo ?? KLING_ASSET_DEFAULT_URLS.elementVideo,
-      voiceAudio: ui0.voiceAudio ?? KLING_ASSET_DEFAULT_URLS.voiceAudio,
+      elementFront: klingAssetUrlOrDefault(ui0.elementFront, 'elementFront'),
+      elementSide: klingAssetUrlOrDefault(ui0.elementSide, 'elementSide'),
+      elementBack: klingAssetUrlOrDefault(ui0.elementBack, 'elementBack'),
+      personFront: klingAssetUrlOrDefault(ui0.personFront, 'personFront'),
+      personOther1: klingAssetUrlOrDefault(ui0.personOther1, 'personOther1'),
+      personOther2: klingAssetUrlOrDefault(ui0.personOther2, 'personOther2'),
+      elementVideo: klingAssetUrlOrDefault(ui0.elementVideo, 'elementVideo'),
+      voiceAudio: klingAssetUrlOrDefault(ui0.voiceAudio, 'voiceAudio'),
     }
     return ui0ApiType === 'google-omni' ? applyProtocolDefaultUrls('google-omni', loaded) : loaded
   })
@@ -2295,13 +2296,13 @@ function VideoApiTestTool() {
         if (eid) rec.targets.elementId = eid
         if (e.element_name) rec.targets.resNameEcho = String(e.element_name)
         if (e.element_description != null) rec.targets.resDescEcho = String(e.element_description)
-        if (e.reference_type) rec.targets.resRefTypeEcho = String(e.reference_type)
+        const refType = klingAssetRefTypeEcho(e)
+        if (refType) rec.targets.resRefTypeEcho = refType
         const est = String(e.status ?? '').trim().toLowerCase()
         if (est) rec.targets.resStatusEcho = est === 'succeed' ? 'succeeded' : est
         if (e.owned_by) rec.targets.resOwnedByEcho = String(e.owned_by)
-        if (Array.isArray(e.tag_list)) {
-          rec.targets.resTagsEcho = e.tag_list.map((x: any) => klingAssetIdStr(x?.tag_id)).filter(Boolean).join(',')
-        }
+        const tags = klingAssetTagEcho(e.tag_list)
+        if (tags != null) rec.targets.resTagsEcho = tags
         const vi = e.element_voice_info
         const viId = klingAssetIdStr(vi?.voice_id)
         const viOwned = typeof vi?.owned_by === 'string' ? vi.owned_by.trim() : ''
@@ -2339,8 +2340,10 @@ function VideoApiTestTool() {
     if (msg) rec.error = msg
     const failed = videoTaskFailed(rec.taskStatus || '')
     const succeeded = videoTaskSucceeded(rec.taskStatus || '') && rec.status < 400
-    // 资源回显只从最近一次 2xx+code=0 且带 task_result 的响应取；没有就当没建出
+    // 资源回显只从最近一次 2xx+code=0 且带 task_result 的响应取；没有就当没建出。
+    // 账单只认最后一次可信单查，空 task_result 也算；更早那份带资源的快照不能顶上。
     const rid = adoptKlingAssetResource(rec, resJson)
+    Object.assign(rec.targets, klingAssetBillTargets(lastJson, rec.status < 400 && lastCode === 0 && !mismatch))
     if (mismatch) {
       // 单查返回了别人的任务：状态不采信，但可信响应里已确认的资源（如创建响应）仍登记清理，记请求异常
       rec.ok = false
@@ -3528,7 +3531,7 @@ function VideoApiTestTool() {
         <Card>
           <p className="text-sm font-bold mb-3" style={{ color: 'var(--text)' }}>主体 / 音色素材 <span className="text-xs font-normal" style={{ color: 'var(--t3)' }}>仅 Kling，空值则不发送依赖它的用例</span></p>
           <p className="text-[11px] mb-3 -mt-1.5" style={{ color: 'var(--t3)' }}>
-            主体正面 / 侧面 / 背面给「主体 · 多图（小猪）」，refer 至少 1 张；人像三个槽位给「主体 · 多图 · 绑音色」，默认空；主体视频给「主体 · 视频」；音色音频给音色创建与超名拒绝用例。链接由可灵服务端拉取，需公网可匿名访问。
+            主体正面 / 侧面 / 背面给「主体 · 多图」，refer 至少 1 张；人像三个槽位给「主体 · 多图 · 绑音色」，默认空；主体视频给「主体 · 视频」；音色音频给音色创建与超名拒绝用例。链接由可灵服务端拉取，需公网可匿名访问。
           </p>
           <div className="flex flex-col gap-3">
             <div data-testid="videotest-kling-element-front">
