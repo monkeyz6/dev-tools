@@ -704,6 +704,10 @@ describe('klingAssetBuildChecks', () => {
       },
     }))
     assert.equal(checks.filter(c => !c.info).every(c => c.pass), true)
+    const typeCheck = checks.find(c => c.name === 'element_type')
+    assert.equal(typeCheck?.pass, true)
+    assert.equal(typeCheck?.actual, 'image_refer')
+    assert.equal(checks.find(c => c.name === 'reference_type'), undefined)
     const videoEl = klingAssetBuildChecks(rec({
       kind: 'kling-element-create', caseId: 'kling:element-video',
       targets: {

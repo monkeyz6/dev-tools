@@ -467,8 +467,8 @@ export function klingAssetElementStatus(json: any): string {
 }
 
 /**
- * 请求写 reference_type，官方查询回在 element_type（image_refer / video_refer）。
- * 没有 element_type 时再认 reference_type。
+ * 请求写 reference_type。官方查询不回这个字段，类型在 element_type（image_refer / video_refer）。
+ * 没有 element_type 时再认 reference_type，给仍按请求字段名回显的网关留一条。
  */
 export function klingAssetRefTypeEcho(element: any): string | null {
   const typed = typeof element?.element_type === 'string' ? element.element_type.trim() : ''
@@ -1000,7 +1000,7 @@ export function klingAssetBuildChecks(rec: VideoRecord): VideoCheck[] {
     const wantDesc = str(t.wantResDesc) || ''
     checks.push({ name: 'element_description', target: wantDesc || '发送值', actual: str(t.resDescEcho) || '无', pass: !wantDesc || str(t.resDescEcho) === wantDesc })
     const wantRefType = str(t.wantResRefType) || ''
-    checks.push({ name: 'reference_type', target: wantRefType || '发送值', actual: str(t.resRefTypeEcho) || '无', pass: !wantRefType || str(t.resRefTypeEcho) === wantRefType })
+    checks.push({ name: 'element_type', target: wantRefType || '发送值', actual: str(t.resRefTypeEcho) || '无', pass: !wantRefType || str(t.resRefTypeEcho) === wantRefType })
     checks.push({ name: 'element_status', target: 'succeeded', actual: str(t.resStatusEcho) || '无', pass: str(t.resStatusEcho) === 'succeeded' })
     const owned = str(t.resOwnedByEcho) || ''
     checks.push({ name: 'owned_by', target: '非 kling', actual: owned || '无', pass: !!owned && owned.toLowerCase() !== 'kling' })
