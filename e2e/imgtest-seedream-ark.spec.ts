@@ -99,7 +99,7 @@ test('Seedream 官方：四个系列的用例数与选择器', async ({ page }) 
   const model = page.getByPlaceholder(PRO)
   await model.fill('doubao-seedream-5-5-260701')
   await model.blur()
-  await expect(page.locator('[data-case-name]')).toHaveCount(11)
+  await expect(page.locator('[data-case-name]')).toHaveCount(13)
 
   await model.fill('doubao-seedream-5-0-flash-260612')
   await model.blur()

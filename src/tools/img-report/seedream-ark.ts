@@ -161,6 +161,11 @@ export const IMG_SEEDREAM_ARK_CASES: Record<ImgSeedreamFamily, ImgSeedreamArkCas
       prompt: '一个居中的卡通咖啡杯贴纸，主体完整、边缘清晰，背景完全透明（无背景、无地面、无阴影），透明 PNG 抠图素材',
     },
     {
+      name: '精确上限 2880×2880',
+      desc: 'size=2880x2880：5.5 图片生成精确像素上限 8,294,400，落在官方价格档 4.63M < P ≤ 8.30M（成功出图 ¥0.52，无输入图）。解码像素与 data[].size 必须是 2880x2880，output_tokens = floor(8294400/256) = 32400。超时 300 秒。',
+      params: { size: '2880x2880' },
+    },
+    {
       name: '1.5K · 3 参考图 · transparent',
       desc: '3 张画布合成 PNG 进 image[]，size=1.5K，background=transparent + output_format=png，专用透明贴纸提示词。usage.input_images=3，alpha ≥1%。',
       params: { size: '1.5K', background: 'transparent', output_format: 'png' },
@@ -175,6 +180,7 @@ export const IMG_SEEDREAM_ARK_CASES: Record<ImgSeedreamFamily, ImgSeedreamArkCas
       prompt: '把这张图拆成背景与主体图层',
     },
     ...ARK_REJECT_COMMON,
+    { name: '拒绝 · size=3000x3000', desc: 'size=3000x3000 总像素 9,000,000，超过 5.5 上限 8,294,400（价格档 8.30M）。宽高比 1，仍在 [1/16, 16]。预期 4xx + error{code,message}。', params: { size: '3000x3000', strictReject: 'size' } },
     arkLenientSeq(
       'sequential auto + max_images=2 + stream=true + optimize fast：5.5 都不承诺。4xx 或忽略都算通过；2xx 必须是普通 JSON 且恰好 1 张图，回了 SSE 流算未通过。',
       { optimize_prompt_options: { mode: 'fast' } },

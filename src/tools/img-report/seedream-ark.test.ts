@@ -77,7 +77,7 @@ describe('IMG_SEEDREAM_ARK_CASES', () => {
   it('每个系列的用例数与方案一致', () => {
     assert.equal(IMG_SEEDREAM_ARK_CASES.pro.length, 13)
     assert.equal(IMG_SEEDREAM_ARK_CASES.flash.length, 13)
-    assert.equal(IMG_SEEDREAM_ARK_CASES['5.5'].length, 11)
+    assert.equal(IMG_SEEDREAM_ARK_CASES['5.5'].length, 13)
     assert.equal(IMG_SEEDREAM_ARK_CASES.lite.length, 10)
   })
 
@@ -86,6 +86,7 @@ describe('IMG_SEEDREAM_ARK_CASES', () => {
     const REJECT_FIELDS: Record<string, string[]> = {
       '拒绝 · size=4K': ['size'],
       '拒绝 · size=512x512': ['size'],
+      '拒绝 · size=3000x3000': ['size'],
       '拒绝 · size=1K': ['size'],
       '拒绝 · size=1024x1024': ['size'],
       '拒绝 · jpeg + transparent': ['output_format', 'background'],
@@ -105,6 +106,27 @@ describe('IMG_SEEDREAM_ARK_CASES', () => {
       const auth = cases.filter(c => c.params.noAuth === true)
       assert.equal(auth.length, 1, family)
       assert.equal(auth[0].name, '拒绝 · 缺少鉴权')
+    }
+  })
+
+  it('5.5 精确上限落在 4.63M–8.30M，超过上限的尺寸只在 5.5 上严格拒绝', () => {
+    const high = IMG_SEEDREAM_ARK_CASES['5.5'].find(c => c.name === '精确上限 2880×2880')
+    assert.ok(high)
+    const req = imgSeedreamArkRequest('doubao-seedream-5-5-260701', 'x', high.params, 0, '5.5')
+    assert.equal(req.body.size, '2880x2880')
+    assert.equal(req.body.image, undefined)
+    assert.equal(req.timeoutMs, IMG_SEEDREAM_ARK_TIMEOUT_MS)
+    const over = IMG_SEEDREAM_ARK_CASES['5.5'].find(c => c.name === '拒绝 · size=3000x3000')
+    assert.ok(over)
+    assert.equal(over.params.strictReject, 'size')
+    const overReq = imgSeedreamArkRequest('doubao-seedream-5-5-260701', 'x', over.params, 0, '5.5')
+    assert.equal(overReq.body.size, '3000x3000')
+    const t = imgSeedreamArkTargets(overReq.body, '5.5', over.params)
+    assert.equal(t.strictReject, true)
+    assert.equal(t.rejectCheck, 'size')
+    assert.equal(t._of, undefined)
+    for (const family of ['pro', 'flash', 'lite'] as const) {
+      assert.equal(IMG_SEEDREAM_ARK_CASES[family].some(c => c.name === '精确上限 2880×2880' || c.name === '拒绝 · size=3000x3000'), false, family)
     }
   })
 })
