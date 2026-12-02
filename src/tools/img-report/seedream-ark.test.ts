@@ -115,6 +115,15 @@ describe('IMG_SEEDREAM_ARK_CASES', () => {
     const req = imgSeedreamArkRequest('doubao-seedream-5-5-260701', 'x', high.params, 0, '5.5')
     assert.equal(req.body.size, '2880x2880')
     assert.equal(req.body.image, undefined)
+    // 要数透明像素的两条必须要 b64_json：成片 URL 跨域，浏览器读得到宽高、读不到像素
+    for (const name of ['精确 1280×720 · 文生 RGBA', '1.5K · 3 参考图 · transparent']) {
+      const c = IMG_SEEDREAM_ARK_CASES['5.5'].find(item => item.name === name)
+      assert.ok(c)
+      const sent = imgSeedreamArkRequest('doubao-seedream-5-5-260701', 'x', c.params, c.synthRefs?.count ?? 0, '5.5')
+      assert.equal(sent.body.response_format, 'b64_json', name)
+      assert.equal(sent.body.background, 'transparent', name)
+      assert.equal(sent.body.output_format, 'png', name)
+    }
     assert.equal(req.timeoutMs, IMG_SEEDREAM_ARK_TIMEOUT_MS)
     const over = IMG_SEEDREAM_ARK_CASES['5.5'].find(c => c.name === '拒绝 · size=3000x3000')
     assert.ok(over)

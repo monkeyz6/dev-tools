@@ -8,6 +8,12 @@ import { Btn, Label, Card, Badge, CustomInput, CustomSelect, SearchableSelect, C
 import { IconEye, IconRepeat, IconTrash, IconExpand } from '../shared/icons'
 import { formatJson, formatJsonWithPlaceholders, highlightJson, computeDiff, findMatchingBracket, JSON_ROW, JSON_PAD_TB, JSON_PAD_L, JSON_LINE_NO_W, JSON_FOLD_W, JSON_GUTTER_W, JSON_CONTENT_X, JSON_EDITOR_STYLE, computeFoldRanges, getVisibleLines } from '../shared/json'
 import { convertFormat, type AiFmt } from '../shared/ai-format'
+import {
+  llmFlattenedToPrompt, llmGeminiDeltaText, llmGeminiEndpointTemplate, llmGeminiLossReason,
+  llmGeminiModelsMatch, llmGeminiReadPrompt, llmGeminiRequestUrl, llmGeminiRootFromEndpoint,
+  llmGeminiThoughtNote, llmGeminiTurnProblem, llmGeminiUsage, llmIsGeminiBody, llmPickPromptSource, llmPrepareGeminiSend, llmPromptToApi,
+  llmPromptToGemini,
+} from './llm-batch/gemini'
 import { decryptLlmApiKey, encryptLlmApiKey } from '../shared/api-key-crypto'
 import { historyDbGetAll, historyDbPutOne, historyDbDeleteOne, historyDbDeleteMany, historyDbClear, historyDbMigrateFromLocalStorage } from '../shared/history-db'
 import { useDebouncedPersist } from '../shared/use-debounced-persist'
@@ -200,7 +206,7 @@ function LlmPromptEditorModal({ title, initial, onSave, onClose }: {
 // 定位：Token 计费口径核查 —— 同一份请求体反复发送，输入 Token 是否恒定？换模型差多少？
 // 输出 Token 波动多大？验真（返回模型是否被中转站偷换）作为辅助指标保留。
 
-type ApiType = 'anthropic' | 'openai_chat' | 'openai_responses'
+type ApiType = 'anthropic' | 'openai_chat' | 'openai_responses' | 'gemini'
 
 interface BatchTask {
   seq: number
@@ -221,6 +227,7 @@ export interface BatchResult {
   outputTokens: number | null
   error: string | null
   tokenNote?: string | null // 非阻断诊断：status 为 'ok' 但流式响应未识别到 usage 时的原因提示，与 error（真正失败）区分开
+  modelMismatch?: boolean // 有这个字段时验真以它为准；旧报告没有，界面退回字符串全等
   responseHeaders?: Record<string, string> | null
   responseBody?: string | null
   responseBodyTruncated?: boolean
@@ -252,6 +259,7 @@ export interface BatchReport {
 interface LlmBatchCfg {
   apiType: ApiType
   endpoint: string
+  baseUrl: string
   apiKey: string
   timeout: number
   bodyText: string
@@ -280,7 +288,7 @@ interface LlmPrompt {
 
 // ── 协议适配 ──
 
-const LLM_API_PATHS: Record<ApiType, string> = {
+const LLM_API_PATHS: Record<Exclude<ApiType, 'gemini'>, string> = {
   anthropic: '/v1/messages',
   openai_chat: '/v1/chat/completions',
   openai_responses: '/v1/responses',
@@ -289,11 +297,17 @@ const LLM_API_LABELS: Record<ApiType, string> = {
   anthropic: 'Anthropic Messages API',
   openai_chat: 'OpenAI Chat Completions API',
   openai_responses: 'OpenAI Responses API',
+  gemini: 'Gemini generateContent',
+}
+const LLM_GEMINI_URL_HINT = '模型写在路径 /v1beta/models/{模型} 里。Base URL 填主机，或已经含 /v1beta 的根。以 /v1 结尾会拼成 /v1/v1beta/…。'
+
+function LlmGeminiUrlHint() {
+  return <p className="text-xs mt-1.5" style={{ color: 'var(--t3)' }}>{LLM_GEMINI_URL_HINT}</p>
 }
 
 // baseUrl 允许填到 host（如 https://api.anthropic.com）或已含 /v1（如 https://api.openai.com/v1），
 // 两种写法都推导出正确端点，避免拼出 /v1/v1/...
-function llmEndpointOf(apiType: ApiType, baseUrl: string): string {
+function llmEndpointOf(apiType: Exclude<ApiType, 'gemini'>, baseUrl: string): string {
   const b = baseUrl.trim().replace(/\/+$/, '')
   const p = LLM_API_PATHS[apiType]
   return b.endsWith('/v1') ? b + p.replace(/^\/v1/, '') : b + p
@@ -302,6 +316,7 @@ function llmEndpointOf(apiType: ApiType, baseUrl: string): string {
 // 反向推导：从拼接好的端点剥离协议路径后缀还原 baseUrl，用于历史「复用」在老数据（未存 baseUrl 字段）
 // 上的兜底；两种剥离方式都对不上就返回 null，调用方保留当前 baseUrl 不变。
 function llmBaseUrlFromEndpoint(apiType: ApiType, endpoint: string): string | null {
+  if (apiType === 'gemini') return llmGeminiRootFromEndpoint(endpoint)
   const p = LLM_API_PATHS[apiType]
   const e = endpoint.trim().replace(/\/+$/, '')
   if (e.endsWith(p)) return e.slice(0, e.length - p.length)
@@ -321,12 +336,35 @@ function bodyHasModelPlaceholder(text: string): boolean {
   return MODEL_PLACEHOLDER_RE.test(text)
 }
 // Body 写了占位符就替换；没写就在顶层自动注入 model 字段，两种写法都能跑
-function buildRequestBody(bodyText: string, model: string): Record<string, unknown> {
+function buildRequestBody(bodyText: string, model: string, apiType?: ApiType): Record<string, unknown> {
   if (bodyHasModelPlaceholder(bodyText)) {
     return JSON.parse(fillModelPlaceholder(bodyText, JSON.stringify(model)))
   }
   const obj = JSON.parse(bodyText) as Record<string, unknown>
+  if (apiType === 'gemini') return obj
   return { ...obj, model }
+}
+
+function llmSentRequest(apiType: ApiType, baseUrl: string, bodyText: string, model: string, fallbackEndpoint = ''): { url: string; body: Record<string, unknown> } {
+  const raw = buildRequestBody(bodyText, model, apiType)
+  if (apiType === 'gemini') {
+    const prep = llmPrepareGeminiSend(raw)
+    const root = baseUrl.trim() || llmGeminiRootFromEndpoint(fallbackEndpoint) || ''
+    return { url: llmGeminiRequestUrl(root, model, prep.stream), body: prep.body }
+  }
+  return { url: fallbackEndpoint || llmEndpointOf(apiType, baseUrl), body: raw }
+}
+
+function llmResultModelMismatch(r: BatchResult): boolean {
+  if (r.returnedModel == null) return false
+  if (typeof r.modelMismatch === 'boolean') return r.modelMismatch
+  return r.returnedModel !== r.model
+}
+
+function llmAssignReturnedModel(rec: BatchResult, apiType: ApiType, requested: string, returned: string | null) {
+  rec.returnedModel = returned
+  if (returned == null) return
+  rec.modelMismatch = apiType === 'gemini' ? !llmGeminiModelsMatch(requested, returned) : returned !== requested
 }
 // 请求体 JSON 语法校验（占位符替换后再 parse），供左侧预览、提示词编辑器、runBatch() 校验共用。
 // 成功返回空字符串，失败返回错误信息。
@@ -342,7 +380,7 @@ function validateLlmBodyJson(text: string): string {
 // ── 提示词请求体协议自动识别 + 转换 ──
 // ApiType（下划线拼写，LLM 批量测试用）与 AiFmt（连字符拼写，AI 格式转换工具用）值域相同、字面量不同，
 // 用一张映射表适配，不合并成同一类型（避免牵连 AiConvertTool 及其一整套下游）。
-const API_TYPE_TO_AI_FMT: Record<ApiType, AiFmt> = {
+const API_TYPE_TO_AI_FMT: Record<Exclude<ApiType, 'gemini'>, AiFmt> = {
   anthropic: 'anthropic',
   openai_chat: 'openai-chat',
   openai_responses: 'openai-responses',
@@ -369,6 +407,9 @@ function compatiblePromptApiTypes(obj: Record<string, unknown>): ApiType[] {
   const responsesOk = !hasMessages && !hasTopSystem && !hasMaxCompletionTokens && !hasStreamOptions
     && (hasInput || hasInstructions || hasMaxOutputTokens)
 
+  // contents 是 Gemini 的结构标志。再带 instructions / max_output_tokens 时不能同时算 Responses，
+  // 否则目标协议不在候选里会误当成 Anthropic 原样发送，或在转换时丢掉 contents。
+  if (llmIsGeminiBody(obj)) return ['gemini']
   const out: ApiType[] = []
   if (anthropicOk) out.push('anthropic')
   if (chatOk) out.push('openai_chat')
@@ -384,13 +425,10 @@ function compatiblePromptApiTypes(obj: Record<string, unknown>): ApiType[] {
 // temperature 五个字段，stream/stream_options 等请求体里的其它字段会被静默丢弃，
 // 这正是"流式请求 token 无法识别"问题的根因之一——请求体只要没写 system 且没写
 // stream_options（典型的极简流式模板），就会被误判为二义性从而被迫转换、连带把 stream
-// 字段一起丢掉。目标协议不在候选内时才退回固定选 anthropic 作为转换源）。
+// 字段一起丢掉。目标协议不在候选内时，只有候选里真有 Anthropic 才回落它，否则用第一个候选）。
 function detectPromptApiType(obj: Record<string, unknown>, targetApiType?: ApiType): ApiType | null {
   const c = compatiblePromptApiTypes(obj)
-  if (c.length === 0) return null
-  if (c.length === 1) return c[0]
-  if (targetApiType && c.includes(targetApiType)) return targetApiType
-  return 'anthropic'
+  return llmPickPromptSource(c, targetApiType) as ApiType | null
 }
 
 // content 是否"纯文本"：字符串本身算，或者数组且每个 block 的 type 都等于约定类型（text / input_text）。
@@ -403,6 +441,7 @@ function isTextOnlyContent(content: unknown, allowedType: string): boolean {
 
 // 有损判定：返回 null 表示可以无损转换，否则返回人类可读的丢失原因，调用方据此直接拒绝转换。
 function assessContentLoss(srcApiType: ApiType, obj: Record<string, unknown>): string | null {
+  if (srcApiType === 'gemini') return llmGeminiLossReason(obj)
   const toolField = ['tools', 'tool_choice', 'functions', 'function_call'].find(f => obj[f] !== undefined)
   if (toolField) return `工具调用相关字段 "${toolField}"（转换逻辑不支持迁移，会被静默丢弃）`
 
@@ -441,6 +480,7 @@ function joinTextBlocks(content: unknown): string {
 // 纯文本 block 数组折叠成字符串再交给它，否则会产出"看似成功实则语义已错"的转换结果。
 // openai_responses 来源不需要展平，convertFormat 的对应分支本身处理正确。
 function flattenForConversion(srcApiType: ApiType, obj: Record<string, unknown>): Record<string, unknown> {
+  if (srcApiType === 'gemini') return obj
   if (srcApiType === 'anthropic') {
     return {
       ...obj,
@@ -482,10 +522,35 @@ function convertPromptBodyForApiType(bodyText: string, targetApiType: ApiType): 
   // 转换（或因内容有损被拒绝），不能囫囵放行。
   const srcApiType = detectPromptApiType(obj, targetApiType)
   if (srcApiType === null) {
-    return { ok: false, error: `无法识别该提示词请求体所属的 API 协议格式（既不符合 Anthropic、也不符合 OpenAI Chat、也不符合 OpenAI Responses 的结构特征），因此无法自动转换为「${LLM_API_LABELS[targetApiType]}」。请检查请求体结构，或手动调整为该协议对应的格式。` }
+    return { ok: false, error: `无法识别该提示词请求体所属的 API 协议格式（既不符合 Anthropic、也不符合 OpenAI Chat、也不符合 OpenAI Responses、也不符合 Gemini generateContent 的结构特征），因此无法自动转换为「${LLM_API_LABELS[targetApiType]}」。请检查请求体结构，或手动调整为该协议对应的格式。` }
   }
   if (srcApiType === targetApiType) {
     return { ok: true, body: bodyText } // 归约结果就是目标协议本身，无需任何转换，原样透传
+  }
+
+  if (srcApiType === 'gemini' || targetApiType === 'gemini') {
+    const lossReason = srcApiType === 'gemini' ? llmGeminiLossReason(obj) : assessContentLoss(srcApiType, obj)
+    if (lossReason) {
+      return { ok: false, error: `识别到该提示词请求体是「${LLM_API_LABELS[srcApiType]}」格式，但其中包含${lossReason}，无法无损转换为「${LLM_API_LABELS[targetApiType]}」，已阻止自动转换。请手动调整请求体，或切换回「${LLM_API_LABELS[srcApiType]}」。` }
+    }
+    let convertedObj: Record<string, unknown>
+    try {
+      const prompt = srcApiType === 'gemini'
+        ? llmGeminiReadPrompt(obj)
+        : llmFlattenedToPrompt(srcApiType, flattenForConversion(srcApiType, obj))
+      if (targetApiType === 'gemini') {
+        const turn = llmGeminiTurnProblem(prompt)
+        if (turn) {
+          return { ok: false, error: `识别到该提示词请求体是「${LLM_API_LABELS[srcApiType]}」格式，但其中包含${turn}，无法无损转换为「${LLM_API_LABELS[targetApiType]}」，已阻止自动转换。请手动调整请求体，或切换回「${LLM_API_LABELS[srcApiType]}」。` }
+        }
+      }
+      convertedObj = targetApiType === 'gemini' ? llmPromptToGemini(prompt) : llmPromptToApi(targetApiType, prompt)
+    } catch (e) {
+      return { ok: false, error: `把「${LLM_API_LABELS[srcApiType]}」请求体转换为「${LLM_API_LABELS[targetApiType]}」时出错：${(e as Error)?.message || String(e)}。请手动调整请求体，或切换回「${LLM_API_LABELS[srcApiType]}」。` }
+    }
+    const useNewPlaceholder = /\$\{\[\s*model\s*\]\}/.test(bodyText)
+    const restoreLiteral = useNewPlaceholder ? '"${[model]}"' : '"{{model}}"'
+    return { ok: true, body: JSON.stringify(convertedObj, null, 2).split('"__MODEL__"').join(restoreLiteral) }
   }
 
   const lossReason = assessContentLoss(srcApiType, obj)
@@ -515,16 +580,18 @@ function convertPromptBodyForApiType(bodyText: string, targetApiType: ApiType): 
 function shellSingleQuote(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`
 }
-function buildCurlCommand(report: { apiType: ApiType; endpoint: string }, bodyObj: unknown, apiKey: string): string {
+function buildCurlCommand(apiType: ApiType, endpoint: string, bodyObj: unknown, apiKey: string): string {
   const headers: string[] = ['-H ' + shellSingleQuote('content-type: application/json')]
-  if (report.apiType === 'anthropic') {
+  if (apiType === 'anthropic') {
     headers.push('-H ' + shellSingleQuote(`x-api-key: ${apiKey || 'YOUR_API_KEY'}`))
     headers.push('-H ' + shellSingleQuote('anthropic-version: 2023-06-01'))
+  } else if (apiType === 'gemini') {
+    headers.push('-H ' + shellSingleQuote(`x-goog-api-key: ${apiKey || 'YOUR_API_KEY'}`))
   } else {
     headers.push('-H ' + shellSingleQuote(`Authorization: Bearer ${apiKey || 'YOUR_API_KEY'}`))
   }
   return [
-    `curl -X POST ${shellSingleQuote(report.endpoint)} \\`,
+    `curl -X POST ${shellSingleQuote(endpoint)} \\`,
     ...headers.map(h => `  ${h} \\`),
     `  -d ${shellSingleQuote(JSON.stringify(bodyObj))}`,
   ].join('\n')
@@ -556,6 +623,7 @@ function makeStreamExtractor(apiType: ApiType) {
   let inTok: number | null = null
   let outTok: number | null = null
   let model: string | null = null
+  let thoughts: number | null = null
   let text = ''
   return {
     onData(o: any) {
@@ -574,6 +642,13 @@ function makeStreamExtractor(apiType: ApiType) {
         }
         const delta = o?.choices?.[0]?.delta?.content
         if (typeof delta === 'string') text += delta
+      } else if (apiType === 'gemini') {
+        const g = llmGeminiUsage(o)
+        if (g.inTok != null) inTok = g.inTok
+        if (g.outTok != null) outTok = g.outTok
+        if (g.model) model = g.model
+        if (g.thoughts != null) thoughts = g.thoughts
+        text += llmGeminiDeltaText(o)
       } else {
         if (o?.type === 'response.completed' && o.response) {
           if (typeof o.response.model === 'string') model = o.response.model
@@ -583,7 +658,7 @@ function makeStreamExtractor(apiType: ApiType) {
         if (o?.type === 'response.output_text.delta' && typeof o.delta === 'string') text += o.delta
       }
     },
-    result() { return { inTok, outTok, model, text } },
+    result() { return { inTok, outTok, model, text, thoughts } },
   }
 }
 
@@ -616,13 +691,20 @@ async function doLlmRequest(cfg: LlmBatchCfg, task: BatchTask): Promise<BatchRes
   const start = Date.now()
   try {
     let bodyObj: Record<string, any>
+    let requestUrl = cfg.endpoint
     try {
-      bodyObj = buildRequestBody(cfg.bodyText, task.model)
+      bodyObj = buildRequestBody(cfg.bodyText, task.model, cfg.apiType)
     } catch (e) {
       rec.error = '请求体不是合法 JSON：' + ((e as Error)?.message || String(e))
       return rec
     }
-    const isStream = bodyObj.stream === true
+    let isStream = bodyObj.stream === true
+    if (cfg.apiType === 'gemini') {
+      const prep = llmPrepareGeminiSend(bodyObj)
+      bodyObj = prep.body
+      isStream = prep.stream
+      requestUrl = llmGeminiRequestUrl(cfg.baseUrl, task.model, isStream)
+    }
     // 始终合并 include_usage:true（而非只在 stream_options 完全不存在时才注入），
     // 否则请求体模板里只要带了 stream_options（哪怕是空对象或 include_usage:false），
     // 网关默认就不会在最后一个 SSE chunk 里下发 usage，token 会全程识别不到。
@@ -633,11 +715,13 @@ async function doLlmRequest(cfg: LlmBatchCfg, task: BatchTask): Promise<BatchRes
     if (cfg.apiType === 'anthropic') {
       headers['x-api-key'] = cfg.apiKey
       headers['anthropic-version'] = '2023-06-01'
+    } else if (cfg.apiType === 'gemini') {
+      headers['x-goog-api-key'] = cfg.apiKey
     } else {
       headers.Authorization = 'Bearer ' + cfg.apiKey
     }
 
-    const res = await fetch(cfg.endpoint, {
+    const res = await fetch(requestUrl, {
       method: 'POST', headers, body: JSON.stringify(bodyObj), signal: controller.signal,
     })
 
@@ -692,13 +776,18 @@ async function doLlmRequest(cfg: LlmBatchCfg, task: BatchTask): Promise<BatchRes
       rec.elapsed = Date.now() - start
       rec.inputTokens = r.inTok
       rec.outputTokens = r.outTok
-      rec.returnedModel = r.model
+      llmAssignReturnedModel(rec, cfg.apiType, task.model, r.model)
       // 请求本身成功但 token 没识别到时给出非阻断提示，避免用户对着空 "—" 无从排查
+      let note: string | null = null
       if (r.inTok == null && r.outTok == null) {
-        rec.tokenNote = hadParseError
+        note = hadParseError
           ? '流式响应中出现无法解析的数据块，usage 提取失败（响应可能是非标准 SSE / JSON 格式）'
-          : '流式响应未包含 usage 数据（网关可能不支持 stream_options.include_usage，或返回了非标准格式）'
+          : cfg.apiType === 'gemini'
+            ? '流式响应未包含 usageMetadata（promptTokenCount / candidatesTokenCount）'
+            : '流式响应未包含 usage 数据（网关可能不支持 stream_options.include_usage，或返回了非标准格式）'
       }
+      if (cfg.apiType === 'gemini') note = llmGeminiThoughtNote(note, r.thoughts)
+      if (note) rec.tokenNote = note
       llmApplyResponseCapture(rec, cfg, res, r.text)
     } else {
       tFirst = Date.now() - start
@@ -713,14 +802,23 @@ async function doLlmRequest(cfg: LlmBatchCfg, task: BatchTask): Promise<BatchRes
         llmApplyResponseCapture(rec, cfg, res, txt)
         return rec
       }
-      const u = extractUsageNonStream(json)
       rec.status = 'ok'
       rec.httpStatus = res.status
       rec.tFirst = tFirst
       rec.elapsed = Date.now() - start
-      rec.inputTokens = u.inTok
-      rec.outputTokens = u.outTok
-      rec.returnedModel = u.model
+      if (cfg.apiType === 'gemini') {
+        const g = llmGeminiUsage(json)
+        rec.inputTokens = g.inTok
+        rec.outputTokens = g.outTok
+        llmAssignReturnedModel(rec, cfg.apiType, task.model, g.model)
+        const note = llmGeminiThoughtNote(null, g.thoughts)
+        if (note) rec.tokenNote = note
+      } else {
+        const u = extractUsageNonStream(json)
+        rec.inputTokens = u.inTok
+        rec.outputTokens = u.outTok
+        llmAssignReturnedModel(rec, cfg.apiType, task.model, u.model)
+      }
       llmApplyResponseCapture(rec, cfg, res, txt)
     }
   } catch (e: unknown) {
@@ -938,9 +1036,9 @@ function buildLlmHtmlExportPack(report: BatchReport) {
     let body = report.bodyText
     let curl = ''
     try {
-      const obj = buildRequestBody(report.bodyText, m)
-      body = JSON.stringify(obj, null, 2)
-      curl = buildCurlCommand(report, obj, 'YOUR_API_KEY')
+      const sent = llmSentRequest(report.apiType, report.baseUrl ?? '', report.bodyText, m, report.endpoint)
+      body = JSON.stringify(sent.body, null, 2)
+      curl = buildCurlCommand(report.apiType, sent.url, sent.body, 'YOUR_API_KEY')
     } catch { /* 请求体解析失败则保留原文 */ }
     requests[m] = { model: m, body, curl }
   }
@@ -1406,10 +1504,10 @@ function LlmBatchReportView({ report, apiKey, hideCharts, hideExport }: { report
   const rootRef = useRef<HTMLDivElement>(null)
   const [viewingModel, setViewingModel] = useState<string | null>(null)
   const [viewingResult, setViewingResult] = useState<BatchResult | null>(null)
-  const viewingBodyObj = useMemo(() => {
+  const viewingRequest = useMemo(() => {
     if (viewingModel == null) return null
-    try { return buildRequestBody(report.bodyText, viewingModel) } catch { return null }
-  }, [viewingModel, report.bodyText])
+    try { return llmSentRequest(report.apiType, report.baseUrl ?? '', report.bodyText, viewingModel, report.endpoint) } catch { return null }
+  }, [viewingModel, report])
   const consistency = useMemo(() => {
     const map: Record<string, { uniq: number[]; counts: Record<number, number>; consistent: boolean; value: number | null }> = {}
     for (const m of report.models) {
@@ -1593,11 +1691,11 @@ function LlmBatchReportView({ report, apiKey, hideCharts, hideExport }: { report
                     <td className="px-4 py-2 tabular-nums whitespace-nowrap">#{r.seq}</td>
                     <td className="px-4 py-2 font-mono text-xs"><TruncatedCell text={r.model} color="var(--accent)" maxWidth={140} /></td>
                     <td className="px-4 py-2 whitespace-nowrap">{r.status === 'ok' ? <Badge color="ok">✓ 成功</Badge> : <Badge color="err">✗ 失败</Badge>}</td>
-                    <td className="px-4 py-2 text-xs" style={{ color: r.returnedModel && r.returnedModel !== r.model ? 'var(--err)' : 'var(--t2)' }}>
+                    <td className="px-4 py-2 text-xs" style={{ color: llmResultModelMismatch(r) ? 'var(--err)' : 'var(--t2)' }}>
                       {r.returnedModel != null ? (
                         <span className="inline-flex items-center gap-1">
                           <TruncatedCell text={r.returnedModel} maxWidth={140} />
-                          {r.returnedModel !== r.model && <span className="flex-shrink-0">≠</span>}
+                          {llmResultModelMismatch(r) && <span className="flex-shrink-0">≠</span>}
                         </span>
                       ) : '—'}
                     </td>
@@ -1638,21 +1736,21 @@ function LlmBatchReportView({ report, apiKey, hideCharts, hideExport }: { report
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <Label>请求体 JSON</Label>
-                  {viewingBodyObj != null && <CopyBtn text={JSON.stringify(viewingBodyObj, null, 2)} />}
+                  {viewingRequest != null && <CopyBtn text={JSON.stringify(viewingRequest.body, null, 2)} />}
                 </div>
                 <div className="rounded-xl flex flex-col overflow-hidden" style={{ background: 'var(--code)', border: '1px solid var(--inputBorder)', height: '30vh' }}>
-                  {viewingBodyObj != null
-                    ? <ReadOnlyJsonTree text={JSON.stringify(viewingBodyObj, null, 2)} />
+                  {viewingRequest != null
+                    ? <ReadOnlyJsonTree text={JSON.stringify(viewingRequest.body, null, 2)} />
                     : <div className="flex items-center justify-center h-full text-xs" style={{ color: 'var(--t3)' }}>（请求体解析失败）</div>}
                 </div>
               </div>
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <Label>cURL 命令</Label>
-                  {viewingBodyObj != null && <CopyBtn text={buildCurlCommand(report, viewingBodyObj, apiKey)} />}
+                  {viewingRequest != null && <CopyBtn text={buildCurlCommand(report.apiType, viewingRequest.url, viewingRequest.body, apiKey)} />}
                 </div>
                 <pre className="rounded-xl p-3 text-xs overflow-auto whitespace-pre-wrap" style={{ background: 'var(--code)', border: '1px solid var(--inputBorder)', fontFamily: '"JetBrains Mono", "JetBrainsMono Nerd Font", "SF Mono", "Fira Code", "Fira Mono", "Roboto Mono", "Droid Sans Mono", "Cascadia Code", Consolas, "Courier New", monospace', lineHeight: 1.7, maxHeight: '30vh', wordBreak: 'break-all' }}>
-                  {viewingBodyObj != null ? buildCurlCommand(report, viewingBodyObj, apiKey) : '（请求体解析失败）'}
+                  {viewingRequest != null ? buildCurlCommand(report.apiType, viewingRequest.url, viewingRequest.body, apiKey) : '（请求体解析失败）'}
                 </pre>
                 <p className="text-xs mt-1.5" style={{ color: 'var(--warn)' }}>⚠ cURL 命令含明文 API Key，注意妥善保管，不要粘贴到公开场合</p>
               </div>
@@ -1877,7 +1975,7 @@ type LlmChForm = { name: string; baseUrl: string; timeoutSec: string; apiKey: st
 type LlmConvertedBody = { ok: true; body: string } | { ok: false; error: string } | null
 
 const LlmConfigPane = React.memo(function LlmConfigPane({
-  testTitle, onTestTitle, apiType, onApiType, channels, activeChId, onActiveChId,
+  testTitle, onTestTitle, apiType, onApiType, channels, activeChId, onActiveChId, baseUrl,
   modelListText, onModelListText, nReq, onNReq, concurrency, onConcurrency,
   storeResponseBody, onStoreResponseBody, prompts, selectedPromptId, onSelectedPromptId,
   selectedPrompt, promptBodyErr, convertedBody, startErr, onPreviewBody,
@@ -1885,13 +1983,14 @@ const LlmConfigPane = React.memo(function LlmConfigPane({
   testTitle: string; onTestTitle: (v: string) => void
   apiType: ApiType; onApiType: (v: ApiType) => void
   channels: LlmChannel[]; activeChId: string | null; onActiveChId: (v: string) => void
+  baseUrl: string
   modelListText: string; onModelListText: (v: string) => void
   nReq: string; onNReq: (v: string) => void
   concurrency: string; onConcurrency: (v: string) => void
   storeResponseBody: boolean; onStoreResponseBody: (v: boolean) => void
   prompts: LlmPrompt[]; selectedPromptId: string | null; onSelectedPromptId: (v: string | null) => void
   selectedPrompt: LlmPrompt | null; promptBodyErr: string; convertedBody: LlmConvertedBody
-  startErr: string; onPreviewBody: (v: { body: string; model: string }) => void
+  startErr: string; onPreviewBody: (v: { body: string; model: string; url: string }) => void
 }) {
   return (
     <div className="w-72 flex-shrink-0 flex flex-col p-4 gap-3.5 overflow-y-auto" style={{ borderRight: '1px solid var(--border)', background: 'var(--s1)' }}>
@@ -1905,7 +2004,9 @@ const LlmConfigPane = React.memo(function LlmConfigPane({
           { value: 'anthropic', label: 'Anthropic Messages API' },
           { value: 'openai_chat', label: 'OpenAI Chat Completions API' },
           { value: 'openai_responses', label: 'OpenAI Responses API' },
+          { value: 'gemini', label: 'Gemini generateContent' },
         ]} />
+        {apiType === 'gemini' && <LlmGeminiUrlHint />}
       </div>
       <div>
         <Label className="block mb-1.5">使用渠道</Label>
@@ -1938,13 +2039,13 @@ const LlmConfigPane = React.memo(function LlmConfigPane({
                   options={prompts.map(p => ({ value: p.id, label: p.title || '（未命名）' }))}
                   placeholder="选择一个提示词…" />
               </div>
-              {selectedPrompt && (
+              {selectedPrompt && convertedBody?.ok && (
                 <button onClick={() => {
                   const firstModel = parseModelList(modelListText)[0] || ''
-                  const body = firstModel && bodyHasModelPlaceholder(selectedPrompt.body)
-                    ? fillModelPlaceholder(selectedPrompt.body, JSON.stringify(firstModel))
-                    : selectedPrompt.body
-                  onPreviewBody({ body, model: firstModel })
+                  try {
+                    const sent = llmSentRequest(apiType, baseUrl, convertedBody.body, firstModel || 'model')
+                    onPreviewBody({ body: JSON.stringify(sent.body, null, 2), model: firstModel, url: baseUrl.trim() ? sent.url : '' })
+                  } catch { /* 转换结果不是合法 JSON 时不打开预览 */ }
                 }}
                   className="rounded-lg p-1.5 border-0 outline-none cursor-pointer flex-shrink-0"
                   style={{ background: 'transparent', color: 'var(--t2)' }}
@@ -1977,8 +2078,8 @@ const LlmLiveRow = React.memo(function LlmLiveRow({ r }: { r: BatchResult }) {
       {r.returnedModel != null && (
         <span className="inline-flex items-center gap-1 min-w-0">
           <span style={{ color: 'var(--t3)' }}>返回</span>
-          <TruncatedCell text={r.returnedModel} maxWidth={160} color={r.returnedModel === r.model ? 'var(--ok)' : 'var(--err)'} />
-          {r.returnedModel !== r.model && <span className="flex-shrink-0">≠</span>}
+          <TruncatedCell text={r.returnedModel} maxWidth={160} color={llmResultModelMismatch(r) ? 'var(--err)' : 'var(--ok)'} />
+          {llmResultModelMismatch(r) && <span className="flex-shrink-0">≠</span>}
         </span>
       )}
       {r.tFirst != null && <span style={{ color: 'var(--t2)' }}>首字 {r.tFirst}ms</span>}
@@ -2130,11 +2231,11 @@ const LlmHistoryPane = React.memo(function LlmHistoryPane({
 })
 
 const LlmChannelsPane = React.memo(function LlmChannelsPane({
-  reuseNotice, chNotice, channels, activeChId, chForm, editingChId,
+  reuseNotice, chNotice, channels, activeChId, chForm, editingChId, apiType,
   onSetActive, onEdit, onCopy, onDelete, onSave, onChFormChange, onClearForm,
 }: {
   reuseNotice: string; chNotice: string; channels: LlmChannel[]; activeChId: string | null
-  chForm: LlmChForm; editingChId: string | null
+  chForm: LlmChForm; editingChId: string | null; apiType: ApiType
   onSetActive: (id: string) => void; onEdit: (c: LlmChannel) => void; onCopy: (c: LlmChannel) => void; onDelete: (id: string) => void
   onSave: () => void; onChFormChange: React.Dispatch<React.SetStateAction<LlmChForm>>; onClearForm: () => void
 }) {
@@ -2174,7 +2275,8 @@ const LlmChannelsPane = React.memo(function LlmChannelsPane({
           </div>
           <div>
             <Label className="block mb-1.5">Base URL</Label>
-            <CustomInput value={chForm.baseUrl} onChange={v => onChFormChange(f => ({ ...f, baseUrl: v }))} placeholder="https://api.anthropic.com" mono />
+            <CustomInput value={chForm.baseUrl} onChange={v => onChFormChange(f => ({ ...f, baseUrl: v }))} placeholder={apiType === 'gemini' ? 'https://generativelanguage.googleapis.com' : 'https://api.anthropic.com'} mono />
+            {apiType === 'gemini' && <LlmGeminiUrlHint />}
           </div>
           <div>
             <Label className="block mb-1.5">请求超时（秒）</Label>
@@ -2447,7 +2549,7 @@ function LlmBatchTool() {
   const [lastRunReportId, setLastRunReportId] = useState<string | null>(null)
   const [compareIds, setCompareIds] = useState<string[]>([])
   const [histNotice, setHistNotice] = useState('')
-  const [jsonViewerBody, setJsonViewerBody] = useState<{ body: string; model: string } | null>(null)
+  const [jsonViewerBody, setJsonViewerBody] = useState<{ body: string; model: string; url: string } | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -2515,7 +2617,12 @@ function LlmBatchTool() {
     const apiKeyPlain = await decryptLlmApiKey(ch!.apiKeyEnc)
     if (!apiKeyPlain) { setStartErr('渠道 API Key 解密失败，请重新编辑渠道并保存。'); return }
 
-    const cfg: LlmBatchCfg = { apiType, endpoint: llmEndpointOf(apiType, ch!.baseUrl), apiKey: apiKeyPlain, timeout: timeoutNum, bodyText: finalBodyText!, storeResponseBody }
+    const cfg: LlmBatchCfg = {
+      apiType,
+      endpoint: apiType === 'gemini' ? llmGeminiEndpointTemplate(ch!.baseUrl) : llmEndpointOf(apiType, ch!.baseUrl),
+      baseUrl: ch!.baseUrl,
+      apiKey: apiKeyPlain, timeout: timeoutNum, bodyText: finalBodyText!, storeResponseBody,
+    }
 
     const queue: BatchTask[] = []
     let seqCounter = 0
@@ -2650,6 +2757,7 @@ function LlmBatchTool() {
           testTitle={testTitle} onTestTitle={setTestTitle}
           apiType={apiType} onApiType={setApiType}
           channels={channels} activeChId={activeChId} onActiveChId={setActiveChId}
+          baseUrl={activeChannel?.baseUrl ?? ''}
           modelListText={modelListText} onModelListText={setModelListText}
           nReq={nReq} onNReq={setNReq} concurrency={concurrency} onConcurrency={setConcurrency}
           storeResponseBody={storeResponseBody} onStoreResponseBody={setStoreResponseBody}
@@ -2718,7 +2826,7 @@ function LlmBatchTool() {
 
             {pane === 'channels' && (
               <LlmChannelsPane
-                reuseNotice={reuseNotice} chNotice={chNotice} channels={channels} activeChId={activeChId}
+                reuseNotice={reuseNotice} chNotice={chNotice} channels={channels} activeChId={activeChId} apiType={apiType}
                 chForm={chForm} editingChId={editingChId}
                 onSetActive={setActiveChId} onEdit={editChannel} onCopy={copyChannel} onDelete={delChannel}
                 onSave={saveChannel} onChFormChange={setChForm} onClearForm={clearChForm}
@@ -2730,7 +2838,7 @@ function LlmBatchTool() {
       {jsonViewerBody != null && (
         <LlmJsonViewerModal
   title="请求体预览"
-  subtitle={jsonViewerBody.model ? `模型：${jsonViewerBody.model}` : undefined}
+  subtitle={[jsonViewerBody.model && `模型：${jsonViewerBody.model}`, jsonViewerBody.url].filter(Boolean).join(' · ') || undefined}
   text={jsonViewerBody.body}
   onClose={() => setJsonViewerBody(null)}
 />

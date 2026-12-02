@@ -205,8 +205,9 @@ test('Seedream 官方 lite 流式：SSE partial_succeeded + completed.usage 通�
   expect(seen[0].body.sequential_image_generation).toBe('auto')
 })
 
-test('Seedream 官方：URL 图无扩展名也按字节核格式与透明像素', async ({ page }) => {
+test('Seedream 官方：文生 RGBA 要 b64_json，按字节核格式与透明像素', async ({ page }) => {
   const MODEL = 'doubao-seedream-5-5-260701'
+  const seen: any[] = []
   await page.goto('/')
   // 1280×720 PNG，右半边透明 → alpha ≈ 50%，通过 ≥1%
   const pngB64 = await page.evaluate(() => {
@@ -220,28 +221,31 @@ test('Seedream 官方：URL 图无扩展名也按字节核格式与透明像素'
     return c.toDataURL('image/png').split(',')[1]
   })
   await page.route('**/api/v3/images/generations', async route => {
+    const body = route.request().postDataJSON()
+    seen.push(body)
     await route.fulfill({
       status: 200, contentType: 'application/json', headers: CORS,
       body: JSON.stringify({
         created: 1760000000,
         model: MODEL,
-        data: [{ url: 'https://mock.example/ark-img?sig=1', size: '1280x720', output_format: 'png', background: 'transparent' }],
+        data: [{ b64_json: pngB64, size: '1280x720', output_format: 'png', background: 'transparent' }],
         usage: { generated_images: 1, input_images: 0, output_tokens: 3600, total_tokens: 3600 },
       }),
     })
   })
-  // 图片地址不带扩展名，只能按响应体字节认 png；既喂探针也喂 imgUrlToDataURI
-  await page.route('**/mock.example/ark-img*', route => route.fulfill({
-    status: 200, contentType: 'image/png', headers: CORS, body: Buffer.from(pngB64, 'base64'),
-  }))
   await page.getByText('图片接口测试').click()
   await addChannel(page, '字节渠道', 'https://api.oinone.top')
   await openSeedreamArk(page, MODEL)
 
   const rgba = page.locator('[data-case-name="精确 1280×720 · 文生 RGBA"]')
   await rgba.getByText('精确 1280×720 · 文生 RGBA', { exact: true }).click()
+  await expect(rgba.locator('textarea')).toHaveValue(/"response_format": "b64_json"/)
   await rgba.getByRole('button', { name: '▶ 运行此用例' }).click()
   await expect(rgba.getByText(/✓ 通过 \d+\/\d+/)).toBeVisible()
   await expect(rgba.getByText('参数回显 · output_format')).toBeVisible()
   await expect(rgba.getByRole('cell', { name: /\d+\.\d+%/ })).toBeVisible()
+  await expect(rgba.getByRole('row').filter({ hasText: '返回载体' })).toContainText('b64_json')
+  expect(seen[0].response_format).toBe('b64_json')
+  expect(seen[0].background).toBe('transparent')
+  expect(seen[0].size).toBe('1280x720')
 })

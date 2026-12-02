@@ -616,6 +616,107 @@ test.describe('LLM 批量测试', () => {
     expect(result.tokenNote).toContain('流式响应未包含 usage 数据')
   })
 
+  test('Gemini generateContent：转换示例提示词、x-goog-api-key，思考 token 不计入输出', async ({ page }) => {
+    let seen: { url: string; headers: Record<string, string>; body: any } | null = null
+    await page.route(/\/v1beta\/models\/.*:generateContent/, async route => {
+      seen = { url: route.request().url(), headers: route.request().headers(), body: route.request().postDataJSON() }
+      await route.fulfill({
+        status: 200, contentType: 'application/json',
+        body: JSON.stringify({
+          modelVersion: 'models/gemini-2.5-flash',
+          candidates: [{ content: { parts: [{ text: 'Hi' }] } }],
+          usageMetadata: { promptTokenCount: 11, candidatesTokenCount: 6, thoughtsTokenCount: 4 },
+        }),
+      })
+    })
+
+    await goto(page, /LLM 批量测试/)
+    await selectOption(page, 'API 类型', 'Gemini generateContent')
+    await expect(page.getByText('以 /v1 结尾会拼成 /v1/v1beta/')).toBeVisible()
+    await addChannel(page, { apiKey: 'sk-gemini', baseUrl: 'https://generativelanguage.googleapis.com', name: 'Gemini 渠道' })
+    await fieldOf(page, '模型列表（每行一个，或逗号分隔）').locator('textarea').fill('gemini-2.5-flash')
+    await fieldOf(page, '每模型次数 N').locator('input').fill('1')
+
+    await page.getByTitle('查看完整请求体').click()
+    const preview = page.locator('.floating-material').filter({ hasText: '请求体预览' })
+    await expect(preview).toContainText('Say hello.')
+    await expect(preview).toContainText('maxOutputTokens')
+    await expect(preview).toContainText('/v1beta/models/gemini-2.5-flash:generateContent')
+    await expect(preview).not.toContainText('"model"')
+    await page.getByRole('button', { name: '✕' }).click()
+
+    await page.getByRole('button', { name: /开始批量请求/ }).click()
+    const main = page.locator('main')
+    await expect(main).toContainText('成功 1')
+    await expect(main).toContainText('均为 11')
+    await expect(main).toContainText('均值 6.0')
+    await expect(main).toContainText('另有思考 token 4，未计入输出')
+    await expect(main).not.toContainText('≠')
+
+    expect(seen).toBeTruthy()
+    expect(seen!.url).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent')
+    expect(seen!.headers['x-goog-api-key']).toBe('sk-gemini')
+    expect(seen!.headers['authorization']).toBeUndefined()
+    expect(seen!.body.model).toBeUndefined()
+    expect(seen!.body.stream).toBeUndefined()
+    expect(seen!.body.contents[0].parts[0].text).toBe('Say hello.')
+    expect(seen!.body.generationConfig.maxOutputTokens).toBe(100)
+
+    await page.getByRole('button', { name: '请求体 / cURL' }).click()
+    const curl = page.locator('.floating-material').filter({ hasText: 'cURL 命令' })
+    await expect(curl).toContainText('x-goog-api-key: sk-gemini')
+    await expect(curl).toContainText('/v1beta/models/gemini-2.5-flash:generateContent')
+    await expect(curl).not.toContainText('"model"')
+  })
+
+  test('Gemini 流式：stream 只改 URL，正文不带 stream，SSE 用量以后一帧为准', async ({ page }) => {
+    await page.addInitScript(([cfg, prompt]) => {
+      localStorage.setItem('llmbatch-config', cfg as string)
+      localStorage.setItem('llmbatch-prompts', prompt as string)
+    }, [
+      JSON.stringify({ apiType: 'gemini', models: 'gemini-2.5-flash' }),
+      JSON.stringify([{
+        id: 'p-gem', title: 'gem-stream', createdAt: 1, updatedAt: 1,
+        body: JSON.stringify({ stream: true, contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }),
+      }]),
+    ])
+
+    const sse = [
+      `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'secret', thought: true }, { text: 'He' }] } }] })}`,
+      `data: ${JSON.stringify({
+        candidates: [{ content: { parts: [{ text: 'llo' }] } }],
+        modelVersion: 'gemini-2.5-flash',
+        usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 2, thoughtsTokenCount: 3 },
+      })}`,
+    ].join('\n\n') + '\n\n'
+
+    let seen: { url: string; body: any } | null = null
+    await page.route(/\/v1beta\/models\/.*:streamGenerateContent/, async route => {
+      seen = { url: route.request().url(), body: route.request().postDataJSON() }
+      await route.fulfill({ status: 200, contentType: 'text/event-stream', body: sse })
+    })
+
+    await goto(page, /LLM 批量测试/)
+    await addChannel(page, { apiKey: 'sk-gemini', baseUrl: 'https://generativelanguage.googleapis.com', name: 'Gemini 渠道' })
+    await fieldOf(page, '每模型次数 N').locator('input').fill('1')
+    await page.getByRole('button', { name: /开始批量请求/ }).click()
+    await expect(page.locator('main')).toContainText('成功 1')
+    await expect(page.locator('main')).toContainText('另有思考 token 3，未计入输出')
+    await expect(page.locator('main')).not.toContainText('≠')
+
+    expect(seen).toBeTruthy()
+    expect(seen!.url).toContain('/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse')
+    expect(seen!.body.stream).toBeUndefined()
+    expect(seen!.body.contents[0].parts[0].text).toBe('hi')
+
+    const stored = await readHistoryStore(page, 'llmbatch')
+    const result = stored[0].results[0]
+    expect(result.inputTokens).toBe(4)
+    expect(result.outputTokens).toBe(2)
+    expect(result.responseBody).toBe('Hello')
+    expect(result.modelMismatch).toBe(false)
+  })
+
   test('Responses 提示词用字符串 content 时切到 Anthropic 不崩溃', async ({ page }) => {
     // input 条目写成 { role, content: '字符串' } 是 Responses 官方允许的简写，早期转换假定 content 是数组，
     // 在渲染期抛 TypeError，整个工具落到「载入失败」错误边界

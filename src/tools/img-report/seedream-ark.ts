@@ -156,8 +156,8 @@ export const IMG_SEEDREAM_ARK_CASES: Record<ImgSeedreamFamily, ImgSeedreamArkCas
     },
     {
       name: '精确 1280×720 · 文生 RGBA',
-      desc: 'size=1280x720 精确像素，background=transparent + output_format=png，专用透明贴纸提示词。透明像素占比 ≥1%，background 回显 transparent。',
-      params: { size: '1280x720', background: 'transparent', output_format: 'png' },
+      desc: 'size=1280x720 精确像素，background=transparent + output_format=png，response_format=b64_json。成片 URL 在浏览器里跨域，读不到像素，所以要原始 base64 才能数透明占比 ≥1%。background 回显 transparent。',
+      params: { size: '1280x720', background: 'transparent', output_format: 'png', response_format: 'b64_json' },
       prompt: '一个居中的卡通咖啡杯贴纸，主体完整、边缘清晰，背景完全透明（无背景、无地面、无阴影），透明 PNG 抠图素材',
     },
     {
@@ -167,8 +167,8 @@ export const IMG_SEEDREAM_ARK_CASES: Record<ImgSeedreamFamily, ImgSeedreamArkCas
     },
     {
       name: '1.5K · 3 参考图 · transparent',
-      desc: '3 张画布合成 PNG 进 image[]，size=1.5K，background=transparent + output_format=png，专用透明贴纸提示词。usage.input_images=3，alpha ≥1%。',
-      params: { size: '1.5K', background: 'transparent', output_format: 'png' },
+      desc: '3 张画布合成 PNG 进 image[]，size=1.5K，background=transparent + output_format=png，response_format=b64_json。成片 URL 跨域读不到像素，要原始 base64 才能数 alpha ≥1%。usage.input_images=3。',
+      params: { size: '1.5K', background: 'transparent', output_format: 'png', response_format: 'b64_json' },
       synthRefs: { count: 3, mime: 'image/png' },
       prompt: '把三张参考图里的色块与数字融合成一个居中的贴纸图形，背景完全透明（无背景、无阴影），透明 PNG 抠图素材',
     },
