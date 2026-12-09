@@ -45,7 +45,7 @@ export function imgClassify(r: ImgRecord): 'pass' | 'fail' | 'error' {
 }
 
 /** 校验项 → 能力。多图记录里校验项名带「图N 」前缀，先剥掉再归类 */
-const IMG_CAPABILITY_ORDER = ['request', 'size', 'tier', 'ratio', 'n', 'quality', 'complexity', 'outputFormat', 'gifFrames', 'background', 'responseFormat', 'echo', 'usage', 'structure', 'tokens', 'fingerprint', 'search', 'multiTurn', 'layers', 'sequential', 'stream', 'errorBody'] as const
+const IMG_CAPABILITY_ORDER = ['request', 'size', 'tier', 'ratio', 'n', 'quality', 'complexity', 'outputFormat', 'gifFrames', 'background', 'alpha', 'mask', 'dense', 'svg', 'upscale', 'responseFormat', 'echo', 'usage', 'structure', 'tokens', 'fingerprint', 'search', 'multiTurn', 'layers', 'sequential', 'stream', 'errorBody'] as const
 const IMG_CAPABILITY_LABEL: Record<string, string> = {
   request: '接口连通',
   size: '精确像素尺寸',
@@ -55,6 +55,11 @@ const IMG_CAPABILITY_LABEL: Record<string, string> = {
   quality: 'quality 档位',
   complexity: 'complexity 规划',
   background: '透明背景 background',
+  alpha: '透明/不透明像素',
+  mask: '硬蒙版编辑',
+  dense: '分割与抠图',
+  svg: '分层 SVG',
+  upscale: '直接放大 upscale',
   echo: '参数回显',
   usage: '用量字段 usage',
   outputFormat: 'output_format 输出格式',
@@ -102,7 +107,12 @@ function imgCapabilityKey(rawName: string): string | null {
   if (name === '模型指纹') return 'fingerprint'
   if (name === '联网搜索') return 'search'
   if (name === '多轮编辑') return 'multiTurn'
-  if (name === '错误结构' || name === '错误.type' || name === '错误.message' || name === '错误.http_code' || name === '错误.request_id' || name.startsWith('错误体') || name === 'stream 应被忽略：官方返回 JSON') return 'errorBody'
+  if (name === '透明像素' || name === 'alpha 透明像素占比' || name === '不透明输出' || name === 'JPEG 输出' || name.startsWith('透明 / 不透明') || name === 'Layer 0 背景' || name === '前景层透明' || name.startsWith('图层透明度')) return 'alpha'
+  if (name.startsWith('base/mask') || name === '蒙版编辑输出') return 'mask'
+  if (name.startsWith('抠图输出') || name.startsWith('分割输出')) return 'dense'
+  if (name.startsWith('SVG')) return 'svg'
+  if (name === 'image-only input' || name === 'Input resolution' || name.startsWith('Output resolution') || name.startsWith('Output dimensions') || name.startsWith('Output count')) return 'upscale'
+  if (name === '错误请求' || name === '错误结构' || name === '错误.status' || name === '错误.code' || name === '错误.type' || name === '错误.message' || name === '错误.http_code' || name === '错误.request_id' || name.startsWith('错误体') || name === 'stream 应被忽略：官方返回 JSON') return 'errorBody'
   return null
 }
 

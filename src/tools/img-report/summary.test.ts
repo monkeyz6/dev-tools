@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { imgClassify, imgExpectedRejected } from './summary.ts'
+import { imgBuildReportSummary, imgClassify, imgExpectedRejected } from './summary.ts'
 import type { ImgRecord } from './types.ts'
 
 describe('imgExpectedRejected', () => {
@@ -36,5 +36,28 @@ describe('imgExpectedRejected', () => {
     } as ImgRecord), 'fail')
     assert.equal(imgClassify({ ...rec, status: 200, checks: [] } as ImgRecord), 'error')
     assert.equal(imgClassify({ ...rec, status: 500, checks: [] } as ImgRecord), 'error')
+  })
+})
+
+
+describe('Nano 3 能力矩阵归类', () => {
+  it('透明/蒙版/分割/upscale/SVG 的实际 check 名进入自己的能力行', () => {
+    const rec = {
+      id: 'r', time: 1, caseName: 'x', caseDesc: '', channelName: 'c', apiType: 'gemini', model: 'gemini-nano-banana-3', prompt: '', targets: {}, useRef: false, refThumbs: [], price: null,
+      status: 200, respHeaders: {}, reqId: '', sentPreview: '{}', ok: true, error: null, rawSnippet: '{}', images: [], returnedN: 1, durationMs: 1,
+      checks: [
+        { name: '透明像素', target: 'alpha ≥ 1%', actual: '20%', pass: true },
+        { name: 'Layer 0 背景', target: 'alpha ≤ 1%', actual: '0%', pass: true },
+        { name: '前景层透明', target: '每层 alpha ≥ 1%', actual: '50%', pass: true },
+        { name: 'base/mask 标注', target: '1×BASE_IMAGE + 1×PNG MASK', actual: 'ok', pass: true },
+        { name: '抠图输出', target: '1 张透明 PNG', actual: 'ok', pass: true },
+        { name: '分割输出', target: '1 张同画布图', actual: 'ok', pass: true },
+        { name: 'image-only input', target: '只含图片', actual: 'ok', pass: true },
+        { name: 'Output resolution', target: '2048×2048', actual: '2048×2048', pass: true },
+        { name: 'SVG 结构', target: '<svg> + <text> + <g>', actual: 'ok', pass: true },
+      ],
+    } as ImgRecord
+    const keys = imgBuildReportSummary([rec]).capabilities.map(x => x.key)
+    for (const key of ['alpha', 'mask', 'dense', 'upscale', 'svg']) assert.ok(keys.includes(key), `${key} 缺失`)
   })
 })

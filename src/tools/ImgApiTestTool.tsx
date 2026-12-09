@@ -13,7 +13,8 @@ import ImgC2paLine from './img-report/C2paLine'
 import { imgClassify, imgExpectedRejected, imgVerdict } from './img-report/summary'
 import { imgCarrierCheck, imgClassifyGeminiPart, imgClassifyOpenAiImage, sniffImageMime } from './img-report/carrier'
 import { IMG_NANO_TIER_TOKENS, imgInteractionChecks, imgParseInteraction } from './img-report/interactions'
-import { imgGenerateContentExtraChecks, imgGenerateContentGrounded, imgGenerateContentImageTokens, imgIsThoughtPart } from './img-report/generate-content'
+import { imgGenerateContentExtraChecks, imgGenerateContentGrounded, imgGenerateContentImageTokens, imgIsThoughtPart, imgParseGenerateContentSse } from './img-report/generate-content'
+import { IMG_NANO3_API_REVISION, IMG_NANO_BANANA_3, imgAnalyzeSvgDataUri, imgIsNanoBanana3Model, imgNano3Checks, imgNano3RejectChecks, imgNano3Targets } from './img-report/nano3'
 import { imgCountGifFrames, imgGptImageChecks, imgGptImageFamily, imgGptQualityRejected, imgGptResponseFormatRejected, imgGptUnknownParamChecks, imgGptUnknownParamRejected, imgParseOpenAiEcho, imgPickPriceModel } from './img-report/gpt-image'
 import { IMG_MINIMAX_CASES, IMG_MINIMAX_MODEL, IMG_MINIMAX_PRICE_SEED, IMG_MINIMAX_RATE_TIERS, IMG_MINIMAX_STREAM_TIMEOUT_MS, imgMinimaxChecks, imgMinimaxApplyContextIrTargets, imgMinimaxContextIrChecks, imgMinimaxHasSplit, imgMinimaxPath, imgMinimaxQuote, imgMinimaxRates, imgMinimaxRejectChecks, imgMinimaxRequest, imgMinimaxStreamChecks, imgMinimaxTargets, imgMinimaxUrl, imgParseMinimaxContextIr, imgParseMinimaxEcho, imgParseMinimaxSse } from './img-report/minimax'
 import { IMG_SEEDREAM_ARK_CASES, IMG_SEEDREAM_ARK_ENDPOINT, IMG_SEEDREAM_ARK_SLOW_TIMEOUT_MS, IMG_SEEDREAM_ARK_TIMEOUT_MS, IMG_SEEDREAM_FAMILY_LABEL, imgParseSeedreamArkEcho, imgParseSeedreamArkSse, imgSeedreamArkChecks, imgSeedreamArkErrorChecks, imgSeedreamArkRejectChecks, imgSeedreamArkRequest, imgSeedreamArkTargets, imgSeedreamFamily } from './img-report/seedream-ark'
@@ -84,12 +85,18 @@ const IMG_NANO_BANANA_21 = 'gemini-nano-banana-2.1'
 function imgIsNanoBanana21(model: string): boolean {
   return model.trim().toLowerCase().replace(/^.*\//, '') === IMG_NANO_BANANA_21
 }
+function imgIsNanoBanana3(model: string): boolean {
+  return imgIsNanoBanana3Model(model)
+}
+function imgIsNanoBanana(model: string): boolean {
+  return imgIsNanoBanana21(model) || imgIsNanoBanana3(model)
+}
 function imgNanoEndpoint(raw: unknown): ImgGeminiEndpoint {
   return raw === 'generateContent' ? 'generateContent' : 'interactions'
 }
 /** 非 nano 记录没有端点。旧 nano 记录缺字段时按 Interactions。 */
 function imgRecordGeminiEndpoint(r: Pick<ImgRecord, 'apiType' | 'model' | 'geminiEndpoint'>): ImgGeminiEndpoint | null {
-  if (r.apiType !== 'gemini' || !imgIsNanoBanana21(r.model || '')) return null
+  if (r.apiType !== 'gemini' || !imgIsNanoBanana(r.model || '')) return null
   return imgNanoEndpoint(r.geminiEndpoint)
 }
 function imgBatchEndpointLabel(records: ImgRecord[]): string | null {
@@ -146,6 +153,12 @@ const IMG_DEFAULT_PRICES: ImgPrice[] = [
   { model: IMG_NANO_BANANA_21, tier: '4K', usd: 0.113, note: 'Google 官网 Standard · 图片输出 $30/百万 token · 3780 token · 文本/思考输出 $7.50/百万' },
   // 输入图不按分辨率分档：每张 1120 token × $1.50/百万，估价时按参考图张数累加
   { model: IMG_NANO_BANANA_21, tier: IMG_INPUT_IMAGE_TIER, usd: 0.00168, note: 'Google 官网 Standard · 输入 $1.50/百万 · 每张输入图 1120 token' },
+  // Nano Banana 3：Standard 图片输出同样 $30/百万 token，新增 8K=11340。
+  { model: IMG_NANO_BANANA_3, tier: '1K', usd: 0.0336, note: 'Google 官网 Standard · 1120 token' },
+  { model: IMG_NANO_BANANA_3, tier: '2K', usd: 0.0504, note: 'Google 官网 Standard · 1680 token' },
+  { model: IMG_NANO_BANANA_3, tier: '4K', usd: 0.113, note: 'Google 官网 Standard · 3780 token' },
+  { model: IMG_NANO_BANANA_3, tier: '8K', usd: 0.3402, note: 'Google 官网 Standard · 11340 token' },
+  { model: IMG_NANO_BANANA_3, tier: IMG_INPUT_IMAGE_TIER, usd: 0.00168, note: 'Google 官网 Standard · 每张输入图 1120 token' },
   // 字节 Seedream（火山方舟国内 ¥0.3/¥0.6，BytePlus 海外 $0.045/$0.09）
   { model: 'doubao-seedream-5-0-pro', tier: '1K', usd: 0.045, note: 'BytePlus 海外 · 国内方舟 ¥0.3/张' },
   { model: 'doubao-seedream-5-0-pro', tier: '2K', usd: 0.09, note: 'BytePlus 海外 · 国内方舟 ¥0.6/张' },
@@ -162,6 +175,7 @@ const IMG_DEFAULT_PRICES: ImgPrice[] = [
 const IMG_PRICES_SEEDED_KEY = 'imgtest-prices-seeded'
 const IMG_PRICE_SEED_NANO = 'nano-2.1-v1'
 const IMG_PRICE_SEED_GPT26 = 'gpt-image-2.6-v1'
+const IMG_PRICE_SEED_NANO3 = 'nano-3-v1'
 function imgSeededPriceIds(): string[] {
   try {
     const v = JSON.parse(kvGet(IMG_PRICES_SEEDED_KEY) || '[]')
@@ -179,6 +193,9 @@ function imgWithSeededPrices(prices: ImgPrice[], seedId: string, pick: (row: Img
 function imgWithNanoBananaPrices(prices: ImgPrice[]): ImgPrice[] {
   return imgWithSeededPrices(prices, IMG_PRICE_SEED_NANO, d => d.model === IMG_NANO_BANANA_21)
 }
+function imgWithNano3Prices(prices: ImgPrice[]): ImgPrice[] {
+  return imgWithSeededPrices(prices, IMG_PRICE_SEED_NANO3, d => d.model === IMG_NANO_BANANA_3)
+}
 function imgWithGpt26Prices(prices: ImgPrice[]): ImgPrice[] {
   return imgWithSeededPrices(prices, IMG_PRICE_SEED_GPT26, d => d.model.startsWith('gpt-image-2.6-'))
 }
@@ -191,11 +208,11 @@ function imgLoadPrices(): ImgPrice[] {
     const raw = kvGet(IMG_PRICES_KEY)
     if (raw) {
       const p = JSON.parse(raw)
-      if (Array.isArray(p)) return imgWithMinimaxPrices(imgWithGpt26Prices(imgWithNanoBananaPrices(p)))
+      if (Array.isArray(p)) return imgWithMinimaxPrices(imgWithGpt26Prices(imgWithNano3Prices(imgWithNanoBananaPrices(p))))
     }
   } catch { /* ignore */ }
   // 全新安装：默认表已含种子，标记为已补，之后用户删行不会被补回
-  try { kvSet(IMG_PRICES_SEEDED_KEY, JSON.stringify([IMG_PRICE_SEED_NANO, IMG_PRICE_SEED_GPT26, IMG_MINIMAX_PRICE_SEED])) } catch { /* ignore */ }
+  try { kvSet(IMG_PRICES_SEEDED_KEY, JSON.stringify([IMG_PRICE_SEED_NANO, IMG_PRICE_SEED_NANO3, IMG_PRICE_SEED_GPT26, IMG_MINIMAX_PRICE_SEED])) } catch { /* ignore */ }
   return JSON.parse(JSON.stringify(IMG_DEFAULT_PRICES))
 }
 function imgSavePrices(p: ImgPrice[]) { try { kvSet(IMG_PRICES_KEY, JSON.stringify(p)) } catch { /* ignore */ } }
@@ -255,7 +272,7 @@ interface ImgChannel { id: string; name: string; baseUrl: string; apiKeyEnc: str
 interface ImgRef { dataUri?: string | null; url?: string; name?: string }
 interface ImgCaseParams { [k: string]: any }
 interface ImgSynthRefs { count: number; mime: 'image/png' | 'image/jpeg' | 'image/webp'; size?: number; alpha?: boolean }
-interface ImgCaseDef { name: string; desc: string; params: ImgCaseParams; needRef?: boolean; prompt?: string; synthRefs?: ImgSynthRefs; expect?: 'unsupported' }
+interface ImgCaseDef { name: string; desc: string; params: ImgCaseParams; needRef?: boolean; prompt?: string; synthRefs?: ImgSynthRefs; expect?: 'unsupported'; defaultSelected?: boolean }
 
 const IMG_TEST_SETS: Record<ImgApiType, ImgCaseDef[]> = {
   openai: [
@@ -356,6 +373,43 @@ const IMG_NANO_GENERATE_CONTENT_CASES: ImgCaseDef[] = [
   { name: 'thinkingLevel=minimal · 1K 1:1', desc: 'imageConfig 1K · 1:1，另加 thinkingConfig.thinkingLevel=minimal：只判参数被接受并出图', params: { imageSize: '1K', aspectRatio: '1:1', thinkingLevel: 'minimal' } },
   { name: 'google_search · 1K 16:9', desc: 'tools: [{google_search:{}}] · imageConfig 1K · 16:9：响应 groundingMetadata 里要有搜索证据（搜索可能单独计费）', params: { imageSize: '1K', aspectRatio: '16:9', googleSearch: true }, prompt: '用 Google 搜索查今天旧金山的天气，并把结果画成一张简洁的天气信息图' },
 ]
+
+// Nano Banana 3：两条端点共用同一能力矩阵，序列化差异在 imgBuildPlan。慢/贵用例 defaultSelected:false。
+function imgNano3Case(name: string, desc: string, feature: string, params: ImgCaseParams = {}, extra: Partial<ImgCaseDef> = {}): ImgCaseDef {
+  return { name, desc, params: { nano3: true, nano3Feature: feature, ...params }, ...extra }
+}
+function imgNano3Cases(endpoint: ImgGeminiEndpoint): ImgCaseDef[] {
+  const gc = endpoint === 'generateContent'
+  const cfg = gc ? 'imageConfig' : 'response_format'
+  const task = gc ? 'imageConfig.task' : 'generation_config.image_config.task'
+  const bg = gc ? 'imageConfig.background' : 'response_format.background'
+  const list: ImgCaseDef[] = [
+    imgNano3Case('默认参数 · 纯文本', '不带尺寸 / 比例 / 格式：核对结构、模型、inline 载体与 usage；尺寸和格式只记 info', 'default', { inputString: true, bare: true }),
+    imgNano3Case('2K · 16:9 · 不透明 JPEG', `2K · 16:9。Interactions 显式 mime_type=image/jpeg；generateContent 核对官方 opaque 默认 JPEG`, 'opaque', { imageSize: '2K', aspectRatio: '16:9', outputMime: gc ? undefined : 'image/jpeg' }),
+    imgNano3Case('4K · 1:1', '4K 档位，图片输出 token 应按 3780×张数对账', 'default', { imageSize: '4K', aspectRatio: '1:1' }),
+    imgNano3Case('透明 PNG · 1K', `${bg}=transparent/TRANSPARENT，不写输出 MIME：必须是 PNG 字节且有透明像素`, 'transparent', { imageSize: '1K', aspectRatio: '1:1', background: true }, { prompt: '一个黄铜蒸汽朋克指南针游戏图标，边缘清晰，孤立在透明背景上' }),
+    imgNano3Case('物体分割 · 透明 PNG', '一张合成参考图，只提取指定物体：单张透明 PNG', 'objectCutout', { imageSize: '1K', aspectRatio: '1:1', background: true }, { needRef: true, synthRefs: { count: 1, mime: 'image/png', size: 512 }, prompt: 'Segment and extract only the red circle onto a transparent background. Keep its original position, scale, lighting, and edge detail. Remove all other objects and background.' }),
+    imgNano3Case('实例分割 · dense perception', '实例分割代表用例：输出应与输入同画布；颜色语义只作辅助信息，不作硬判', 'instanceSeg', {}, { needRef: true, synthRefs: { count: 1, mime: 'image/png', size: 512 }, prompt: 'Return a dense instance segmentation map of this image: each object a different flat saturated color, background black, no labels or shading.' }),
+    imgNano3Case('硬蒙版编辑 · PNG mask', gc ? 'BASE_IMAGE + MASK 两张 512×512 PNG，imageMetadata.referenceType 标注' : 'base_image + mask 两张 512×512 PNG，annotations image_metadata 标注', 'maskEdit', { imageSize: '2K', maskEdit: true }, { needRef: true, synthRefs: { count: 2, mime: 'image/png', size: 512 }, prompt: 'Replace the editable white masked area with a flat bright green shape. Preserve everything outside the mask.' }),
+    imgNano3Case('14 张参考图', '14 张 PNG 参考图：主要验证网关不截断、不丢图、不错误拒收', 'refs14', { imageSize: '1K', aspectRatio: '1:1' }, { needRef: true, synthRefs: { count: 14, mime: 'image/png', size: 256 }, prompt: '把这些参考图中的色块元素整理成一张简洁的拼贴海报' }),
+    imgNano3Case('Web + Image Search', gc ? 'google_search.searchTypes 同时开 webSearch/imageSearch，groundingMetadata 要有证据' : 'google_search search_types 同时开 web_search/image_search，要有 google_search_call 步骤', 'imageSearch', { imageSize: '1K', aspectRatio: '16:9', googleImageSearch: true }, { prompt: '查找一种真实蝴蝶的外观，并画一张细节丰富的科普插画' }),
+    imgNano3Case('拒绝 · transparent + JPEG', '透明背景与 JPEG 冲突：预期 HTTP 400 INVALID_ARGUMENT，2xx 静默降级未通过', 'reject', { imageSize: '1K', aspectRatio: '1:1', background: true, outputMime: 'image/jpeg', strictReject: true, rejectCheck: '透明 + JPEG' }, { expect: 'unsupported' }),
+    imgNano3Case('拒绝 · upscale 带文本', '直接放大只允许 image-only input；故意带文本，预期 HTTP 400', 'reject', { nano3Task: 'upscale', imageSize: '4K', upscaleBadText: true, strictReject: true, rejectCheck: 'upscale 文本' }, { expect: 'unsupported', needRef: true, synthRefs: { count: 1, mime: 'image/jpeg', size: 512 } }),
+    imgNano3Case('拒绝 · 小图 upscale 8K', '512×512 不能直接 upscale 到 8K：预期 HTTP 400', 'reject', { nano3Task: 'upscale', imageSize: '8K', strictReject: true, rejectCheck: 'upscale 8K 输入' }, { expect: 'unsupported', needRef: true, synthRefs: { count: 1, mime: 'image/jpeg', size: 512 } }),
+    imgNano3Case('拒绝 · JPEG mask', 'MASK 必须是无损 PNG；故意用 JPEG mask，预期 HTTP 400', 'reject', { maskEdit: true, maskMime: 'image/jpeg', strictReject: true, rejectCheck: 'JPEG mask' }, { expect: 'unsupported', needRef: true, synthRefs: { count: 2, mime: 'image/png', size: 512 } }),
+  ]
+  if (gc) list.splice(9, 0, imgNano3Case('流式 · streamGenerateContent', 'POST :streamGenerateContent?alt=sse。SSE 事件须能聚合出图片与 usage', 'stream', { imageSize: '1K', aspectRatio: '1:1', stream: true }))
+  else list.splice(9, 0, imgNano3Case('多轮编辑 · 1K 1:1', '第一轮 store=true，第二轮带 previous_interaction_id', 'multiTurn', { imageSize: '1K', aspectRatio: '1:1', multiTurnEdit: '把主体改成黑白配色，其余保持不变' }, { prompt: '画一只橙色猫坐在窗台上' }))
+  list.push(
+    imgNano3Case('8K · 21:9', '8K 超宽，图片输出 token 应按 11340 对账；慢且贵，默认不勾', 'default', { imageSize: '8K', aspectRatio: '21:9', slow: true }, { defaultSelected: false }),
+    imgNano3Case('栅格图层拆分 · 3～6 层', 'prompt 请求拆成 4 个 full-canvas layer：全部 PNG、同尺寸、Layer 0 opaque、前景层透明；慢，默认不勾', 'layers', { imageSize: '2K', aspectRatio: '1:1', backgroundAuto: true, slow: true }, { needRef: true, synthRefs: { count: 1, mime: 'image/png', size: 512 }, defaultSelected: false, prompt: 'Decompose this image into 4 separate full-canvas registered layers, keeping every element at its exact original pixel coordinates and scale: (1) the clean fully inpainted opaque background, (2) the red circle isolated on transparency, (3) the green rectangle isolated on transparency, and (4) the blue triangle isolated on transparency.' }),
+    imgNano3Case('直接 upscale · 4K', `${task}=upscale。512×512 image-only 输入，官方示例输出 2048×2048 并按 2K 档计费；慢，默认不勾`, 'upscale', { nano3Task: 'upscale', imageSize: '4K', slow: true }, { needRef: true, synthRefs: { count: 1, mime: 'image/jpeg', size: 512 }, defaultSelected: false }),
+    imgNano3Case('SVG 文生 · layered', `${task}=svg_layering/SVG_LAYERING。必须返回自包含 SVG + PNG preview，SVG 含 <text> 与 <g>；慢，默认不勾`, 'svgT2i', { nano3Task: 'svg', imageSize: '2K', aspectRatio: '3:4', thinkingLevel: gc ? 'MEDIUM' : 'medium', slow: true }, { defaultSelected: false, prompt: "A minimalist mid-century modern poster for a jazz festival in Paris, bold geometric saxophone silhouette, warm terracotta, navy, and cream palette, clean title 'PARIS JAZZ 2026'." }),
+    imgNano3Case('SVG 图转矢量 · layered', '带一张 PNG 参考图的 I2SVG：同样必须返回 SVG + PNG preview；慢，默认不勾', 'svgI2i', { nano3Task: 'svg', imageSize: '2K', aspectRatio: '1:1', thinkingLevel: gc ? 'MEDIUM' : 'medium', slow: true }, { needRef: true, synthRefs: { count: 1, mime: 'image/png', size: 512 }, defaultSelected: false, prompt: 'Convert this image into editable layered SVG vector artwork, preserving the composition and using editable text and grouped shapes.' }),
+    imgNano3Case(gc ? 'thinkingLevel=HIGH · 1K' : 'thinking_level=high · 1K', '显式 high thinking：只验证接受与出图；慢，默认不勾', 'thinkingHigh', { imageSize: '1K', aspectRatio: '1:1', thinkingLevel: gc ? 'HIGH' : 'high', slow: true }, { defaultSelected: false }),
+  )
+  return list
+}
 
 // gpt-image 家族追加在通用 openai 用例之后（snapshot 按前缀归族，见 img-report/gpt-image.ts）。
 // gpt-image-2 不支持 xhigh / max：只认 4xx 拒绝。2.5 与 2.6 支持：出图且 quality 回显一致才算通过。
@@ -550,12 +604,12 @@ function imgCheckRatio(str: string | null, w: number, h: number) {
 }
 function imgResolutionTierBase(value: string | null | undefined) {
   const normalized = String(value || '').trim().toUpperCase()
-  return ({ '512': 512, '512PX': 512, '0.5K': 512, '1K': 1024, '1.5K': 1536, '2K': 2048, '3K': 3072, '4K': 4096 } as Record<string, number>)[normalized] || null
+  return ({ '512': 512, '512PX': 512, '0.5K': 512, '1K': 1024, '1.5K': 1536, '2K': 2048, '3K': 3072, '4K': 4096, '8K': 8192 } as Record<string, number>)[normalized] || null
 }
 function imgResolutionTierLabel(value: string | null | undefined, base: number) {
   const normalized = String(value || '').trim().toUpperCase()
   if (normalized === '512' || normalized === '512PX') return normalized === '512' ? '512' : '512px'
-  if (normalized === '0.5K' || normalized === '1K' || normalized === '1.5K' || normalized === '2K' || normalized === '3K' || normalized === '4K') return normalized
+  if (normalized === '0.5K' || normalized === '1K' || normalized === '1.5K' || normalized === '2K' || normalized === '3K' || normalized === '4K' || normalized === '8K') return normalized
   return base === 512 ? '0.5K' : `${base / 1024}K`
 }
 function imgCheckResolutionTier(base: number, w: number, h: number) {
@@ -661,6 +715,9 @@ function imgResolveTierKey(type: ImgApiType, body: any): string {
   if (type === 'grok') return String(body.resolution || '1k').toLowerCase()
   if (type === 'gemini') {
     const s = String(body?.response_format?.image_size || body?.generationConfig?.imageConfig?.imageSize || body.imageSize || '1K')
+    // Nano 3 upscale 的固定用例是 512×512 请求 4K，官方示例实际出 2K 并按 2K 计费。
+    const task = String(body?.generation_config?.image_config?.task || body?.generationConfig?.imageConfig?.task || '').toLowerCase()
+    if ((task === 'upscale') && s.toUpperCase() === '4K') return '2K'
     return s === '512' || s.toLowerCase() === '512px' ? '0.5K' : s
   }
   if (type === 'seedream' || type === 'volcanoArk' || type === 'seedreamArk') {
@@ -682,7 +739,7 @@ function imgLookupPrice(model: string, type: ImgApiType, body: any, prices: ImgP
   if (type === 'openai' && (imgGptResponseFormatRejected(model, body?.response_format) || imgGptUnknownParamRejected(model, body))) return null
   if (!model || !prices.length) return null
   // nano 2.1 带前缀时仍按官方 id。gpt-image 先认模型框原文，没有再去掉前缀和日期。
-  const key = imgIsNanoBanana21(model) ? IMG_NANO_BANANA_21 : imgPickPriceModel(model, prices.map(p => p.model))
+  const key = imgIsNanoBanana3(model) ? IMG_NANO_BANANA_3 : imgIsNanoBanana21(model) ? IMG_NANO_BANANA_21 : imgPickPriceModel(model, prices.map(p => p.model))
   const rows = prices.filter(p => p.model === key)
   if (!rows.length) return null
   const tierKey = imgResolveTierKey(type, body)
@@ -747,6 +804,105 @@ function imgBuildPlan(type: ImgApiType, model: string, prompt: string, params: I
     return { kind: 'json', endpoint: refCount > 0 ? '/v1/images/edits' : '/v1/images/generations', method: 'POST', headers: { Authorization: '{{APIKEY}}', 'Content-Type': 'application/json' }, body }
   }
   if (type === 'gemini') {
+    // Nano Banana 3：新字段要求 v1beta。两条端点共用一套能力参数，但字段大小写严格分开。
+    if (imgIsNanoBanana3(model) && endpoint === 'generateContent') {
+      const parts: any[] = []
+      const pushImage = (i: number) => {
+        const part: any = { inline_data: { mime_type: `__REF_${i}_MIME__`, data: `__REF_${i}_BASE64__` } }
+        if (params.maskEdit) part.imageMetadata = { referenceType: i === 1 ? 'BASE_IMAGE' : 'MASK' }
+        parts.push(part)
+      }
+      const imageOnly = params.nano3Task === 'upscale' && !params.upscaleBadText
+      if (params.maskEdit || imageOnly) {
+        for (let i = 1; i <= refCount; i++) pushImage(i)
+        if (!imageOnly) parts.push({ text: prompt })
+      } else {
+        parts.push({ text: prompt })
+        for (let i = 1; i <= refCount; i++) pushImage(i)
+      }
+      const body: any = { contents: [{ parts }] }
+      if (!params.bare) {
+        const generationConfig: any = { responseModalities: params.nano3Task === 'upscale' ? ['IMAGE'] : ['TEXT', 'IMAGE'] }
+        const imageConfig: any = {}
+        if (params.aspectRatio && params.nano3Task !== 'upscale') imageConfig.aspectRatio = params.aspectRatio
+        if (params.imageSize) imageConfig.imageSize = params.imageSize
+        if (params.background) imageConfig.background = 'TRANSPARENT'
+        else if (params.backgroundAuto) imageConfig.background = 'AUTO'
+        if (params.nano3Task) imageConfig.task = params.nano3Task === 'svg' ? 'SVG_LAYERING' : 'UPSCALE'
+        if (Object.keys(imageConfig).length) generationConfig.imageConfig = imageConfig
+        if (params.thinkingLevel) generationConfig.thinkingConfig = { thinkingLevel: params.thinkingLevel }
+        if (params.background && params.outputMime === 'image/jpeg') generationConfig.responseFormat = { image: { mimeType: 'IMAGE_JPEG' } }
+        body.generationConfig = generationConfig
+      }
+      if (params.googleImageSearch) body.tools = [{ google_search: { searchTypes: { webSearch: {}, imageSearch: {} } } }]
+      const action = params.stream ? 'streamGenerateContent?alt=sse' : 'generateContent'
+      return {
+        kind: 'json',
+        endpoint: `/v1beta/models/${encodeURIComponent(model)}:${action}`,
+        method: 'POST',
+        headers: { 'x-goog-api-key': '{{APIKEY}}', 'Content-Type': 'application/json' },
+        body,
+        geminiEndpoint: 'generateContent',
+        ...(params.stream ? { stream: true } : {}),
+        ...(params.slow ? { timeoutMs: 300_000 } : {}),
+      }
+    }
+    if (imgIsNanoBanana3(model)) {
+      const revision = !!(params.nano3Task || params.background || params.backgroundAuto || params.maskEdit || params.imageSize === '8K')
+      const headers: Record<string, string> = { 'x-goog-api-key': '{{APIKEY}}', 'Content-Type': 'application/json' }
+      if (revision) headers['Api-Revision'] = IMG_NANO3_API_REVISION
+      const responseFormat = (): any => {
+        if (!(params.imageSize || params.aspectRatio || params.outputMime || params.background || params.backgroundAuto || params.nano3Task === 'upscale')) return undefined
+        const rf: any = { type: 'image' }
+        if (params.outputMime) rf.mime_type = params.outputMime
+        else if (params.nano3Task === 'upscale') rf.mime_type = 'image/png'
+        if (params.aspectRatio && params.nano3Task !== 'upscale') rf.aspect_ratio = params.aspectRatio
+        if (params.imageSize) rf.image_size = params.imageSize
+        if (params.background) rf.background = 'transparent'
+        else if (params.backgroundAuto) rf.background = 'auto'
+        return rf
+      }
+      const generationConfig = (): any => {
+        const gc: any = {}
+        if (params.nano3Task) gc.image_config = { task: params.nano3Task === 'svg' ? 'svg_layering' : 'upscale' }
+        if (params.thinkingLevel) gc.thinking_level = params.thinkingLevel
+        return Object.keys(gc).length ? gc : undefined
+      }
+      const body: any = { model }
+      let pre: ImgPlan['pre']
+      const imageOnly = params.nano3Task === 'upscale' && !params.upscaleBadText
+      if (params.multiTurnEdit) {
+        const first: any = { model, input: prompt, store: true }
+        if (responseFormat()) first.response_format = responseFormat()
+        if (!params.bare) first.response_modalities = ['text', 'image']
+        pre = { body: first }
+        body.input = String(params.multiTurnEdit)
+        body.previous_interaction_id = '__PREV_INTERACTION_ID__'
+      } else if (params.inputString && refCount === 0) {
+        body.input = prompt
+      } else {
+        const input: any[] = []
+        const pushImage = (i: number) => {
+          const item: any = { type: 'image', mime_type: `__REF_${i}_MIME__`, data: `__REF_${i}_BASE64__` }
+          if (params.maskEdit) item.annotations = [{ type: 'image_metadata', reference_type: i === 1 ? 'base_image' : 'mask' }]
+          input.push(item)
+        }
+        if (params.maskEdit || imageOnly) {
+          for (let i = 1; i <= refCount; i++) pushImage(i)
+          if (!imageOnly) input.push({ type: 'text', text: prompt })
+        } else {
+          input.push({ type: 'text', text: prompt })
+          for (let i = 1; i <= refCount; i++) pushImage(i)
+        }
+        body.input = input
+      }
+      if (!params.bare) body.response_modalities = params.nano3Task === 'upscale' ? ['image'] : ['text', 'image']
+      const gc = generationConfig()
+      if (gc) body.generation_config = gc
+      if (params.googleImageSearch) body.tools = [{ type: 'google_search', search_types: ['web_search', 'image_search'] }]
+      if (responseFormat()) body.response_format = responseFormat()
+      return { kind: 'json', endpoint: '/v1beta/interactions', method: 'POST', headers, body, geminiEndpoint: 'interactions', ...(pre ? { pre } : {}), ...(params.slow ? { timeoutMs: 300_000 } : {}) }
+    }
     // Nano Banana 2.1 可改走 generateContent：尺寸在 imageConfig，不写 responseFormat。默认参数不带 generationConfig。
     if (imgIsNanoBanana21(model) && endpoint === 'generateContent') {
       const parts: any[] = [{ text: prompt }]
@@ -1009,7 +1165,9 @@ function imgDeriveTargets(type: ImgApiType, plan: ImgPlan, params?: ImgCaseParam
   if (type === 'grok') { imgSetResolutionTierTarget(t, body.resolution); t.ratioReq = (body.aspect_ratio && body.aspect_ratio !== 'auto') ? body.aspect_ratio : null }
   if (type === 'gemini') {
     const rf = body?.response_format
-    if (plan.geminiEndpoint === 'generateContent') {
+    if (plan.geminiEndpoint && params?.nano3) {
+      Object.assign(t, imgNano3Targets(params, plan.geminiEndpoint))
+    } else if (plan.geminiEndpoint === 'generateContent') {
       // 与通用 Gemini 的 URL 相同，靠计划上的标记区分。格式不进通过率。
       t.generateContent = true
       t.formatInfo = true
@@ -1043,6 +1201,7 @@ function imgDeriveTargets(type: ImgApiType, plan: ImgPlan, params?: ImgCaseParam
     }
   }
   t.nReq = parseInt(body.n) || 1
+  if (t.nano3) delete t.nReq
   if (body.output_format) t._of = body.output_format
   t._rf = typeof body.response_format === 'string' ? body.response_format : undefined
   t._wm = body.watermark
@@ -1136,6 +1295,40 @@ function imgParseResponse(type: ImgApiType, text: string, headers: Record<string
   const out: ImgParsedResponse = { ok, httpStatus, headers, images: [], rawSnippet: text, error: null }
   let json: any = null
   try { json = JSON.parse(text) } catch { /* ignore */ }
+  // Gemini streamGenerateContent 是 SSE，不是单个 JSON。逐帧收集非 thought 图片；usage / 搜索证据从各帧合并。
+  if (type === 'gemini' && ok && !json && /(?:^|\n)data:/m.test(text)) {
+    const sse = imgParseGenerateContentSse(text)
+    let imageTokens: number | null = null
+    let grounded = false
+    let thoughtSteps = 0
+    const seenImages = new Set<string>()
+    for (const event of sse.events) {
+      if (imageTokens == null) imageTokens = imgGenerateContentImageTokens(event)
+      if (!grounded) grounded = imgGenerateContentGrounded(event)
+      for (const candidate of event?.candidates || []) {
+        for (const part of candidate?.content?.parts || []) {
+          if (imgIsThoughtPart(part)) { thoughtSteps++; continue }
+          const hit = imgClassifyGeminiPart(part)
+          if (!hit) continue
+          const mime = hit.mime || 'image/png'
+          // 有的网关每一帧都回放完整 candidates 快照；同一 inline data / URL 只算一张成图。
+          const key = hit.inline ? `inline:${mime}:${hit.inline}` : `url:${hit.url || ''}`
+          if (seenImages.has(key)) continue
+          seenImages.add(key)
+          out.images.push({
+            url: hit.url,
+            dataUri: hit.inline ? imgB64ToDataURI(hit.inline, mime.split('/')[1] || 'png') : null,
+            mimeType: mime,
+            carrier: hit.carrier,
+          })
+        }
+      }
+    }
+    out.generateContent = { imageTokens, grounded, streamed: true, ...(thoughtSteps ? { thoughtSteps } : {}) }
+    out.ok = out.images.length > 0
+    out.error = out.ok ? null : `SSE 里没有可聚合的图片（事件 ${sse.events.length} 个${sse.invalid ? `， invalid ${sse.invalid}` : ''}）`
+    return out
+  }
   if (!ok || !json) {
     out.ok = false
     out.error = (json && (json.error?.message || json.message || JSON.stringify(json.error || json).slice(0, 300))) || text.slice(0, 400) || ('HTTP ' + httpStatus)
@@ -1152,10 +1345,13 @@ function imgParseResponse(type: ImgApiType, text: string, headers: Record<string
       }))
       out.interaction = interaction.meta
     } else {
+      let thoughtSteps = 0
       if (Array.isArray(json.candidates)) {
+        for (const candidate of json.candidates) for (const part of candidate?.content?.parts || []) if (imgIsThoughtPart(part)) thoughtSteps++
         out.generateContent = {
           imageTokens: imgGenerateContentImageTokens(json),
           grounded: imgGenerateContentGrounded(json),
+          ...(thoughtSteps ? { thoughtSteps } : {}),
         }
       }
       for (const candidate of json.candidates || []) {
@@ -1206,6 +1402,8 @@ interface ImgCase {
   expect?: 'unsupported'
   prompt: string | null
   selected: boolean
+  /** 这套用例出厂时是否勾选。慢/贵用例未选不算用户改脏。 */
+  defaultSelected: boolean
   expanded: boolean
   status: 'idle' | 'running' | 'pass' | 'fail' | 'error'
   editedPreview: string | null
@@ -1295,9 +1493,42 @@ async function imgSynthRef(mime: ImgSynthRefs['mime'], index: number, size = IMG
   return { dataUri, name: `synth-${index + 1}.${mime.split('/')[1]}` }
 }
 
+function imgCanvasPng(draw: (ctx: CanvasRenderingContext2D, side: number) => void, side = 512, mime: 'image/png' | 'image/jpeg' = 'image/png'): string {
+  const c = document.createElement('canvas')
+  c.width = side
+  c.height = side
+  const ctx = c.getContext('2d')
+  if (!ctx) throw new Error('浏览器不支持 canvas')
+  draw(ctx, side)
+  return c.toDataURL(mime)
+}
+
+/** Nano 3 硬蒙版用例的两张输入：简单色块 base + 同尺寸二值 mask。maskMime=jpeg 是负向用例。 */
+function imgNano3MaskRefs(maskMime: 'image/png' | 'image/jpeg' = 'image/png'): ImgRef[] {
+  const base = imgCanvasPng((ctx, side) => {
+    ctx.fillStyle = '#d9e7f5'
+    ctx.fillRect(0, 0, side, side)
+    ctx.fillStyle = '#c9362c'
+    ctx.beginPath(); ctx.arc(side * 0.32, side * 0.38, side * 0.16, 0, Math.PI * 2); ctx.fill()
+    ctx.fillStyle = '#2878c8'
+    ctx.fillRect(side * 0.55, side * 0.55, side * 0.28, side * 0.28)
+  })
+  const mask = imgCanvasPng((ctx, side) => {
+    ctx.fillStyle = '#000'
+    ctx.fillRect(0, 0, side, side)
+    ctx.fillStyle = '#fff'
+    ctx.beginPath(); ctx.arc(side * 0.32, side * 0.38, side * 0.18, 0, Math.PI * 2); ctx.fill()
+  }, 512, maskMime)
+  return [
+    { dataUri: base, name: 'nano3-base.png' },
+    { dataUri: mask, name: maskMime === 'image/png' ? 'nano3-mask.png' : 'nano3-mask.jpeg' },
+  ]
+}
+
 // 用例列表由哪一套组成。模型框留空时按占位模型算，与实际发送的模型（planOf）一致。
 function imgCaseSetKey(t: ImgApiType, model: string, endpoint: ImgGeminiEndpoint, seedreamFamily: ImgSeedreamFamily = 'pro'): string {
   const id = model.trim() || IMG_PLACEHOLDER_MODEL[t]
+  if (t === 'gemini' && imgIsNanoBanana3(id)) return 'nano3:' + endpoint
   if (t === 'gemini' && imgIsNanoBanana21(id)) return 'nano:' + endpoint
   if (t === 'openai') return 'openai:' + (imgGptImageFamily(id) || 'generic')
   if (t === 'seedreamArk') return 'seedreamArk:' + (imgSeedreamFamily(id) ?? seedreamFamily)
@@ -1312,13 +1543,15 @@ function imgBuildCases(t: ImgApiType, model = '', endpoint: ImgGeminiEndpoint = 
   const family = t === 'openai' ? imgGptImageFamily(id) : null
   const defs = t === 'seedreamArk'
     ? IMG_SEEDREAM_ARK_CASES[imgSeedreamFamily(id) ?? seedreamFamily]
+    : t === 'gemini' && imgIsNanoBanana3(id)
+    ? imgNano3Cases(endpoint)
     : t === 'gemini' && imgIsNanoBanana21(id)
     ? (endpoint === 'generateContent' ? IMG_NANO_GENERATE_CONTENT_CASES : IMG_NANO_BANANA_CASES)
     : [...(IMG_TEST_SETS[t] || []), ...(family ? IMG_GPT_IMAGE_CASES[family] : [])]
   return defs.map((c, i) => ({
     id: 'c' + i, name: c.name, desc: c.desc, params: JSON.parse(JSON.stringify(c.params)),
     needRef: !!c.needRef, synthRefs: c.synthRefs ? { ...c.synthRefs } : null, expect: c.expect, prompt: c.prompt || null,
-    selected: true, expanded: false, status: 'idle' as const,
+    selected: c.defaultSelected !== false, defaultSelected: c.defaultSelected !== false, expanded: false, status: 'idle' as const,
     editedPreview: null, plan: null, result: null,
   }))
 }
@@ -1338,6 +1571,10 @@ function imgBuildChecks(rec: ImgRecord): ImgCheck[] {
   // Seedream 官方严格拒绝：只对带标记的用例早退，不误伤官方不接的正常用例
   if (rec.apiType === 'seedreamArk' && t.strictReject) {
     return imgSeedreamArkRejectChecks({ status: rec.status, ok: !!rec.ok, raw: rec.rawSnippet || '', targets: t })
+  }
+  if (rec.apiType === 'gemini' && t.nano3) {
+    if (t.strictReject) return imgNano3RejectChecks(rec.status, rec.rawSnippet || '', t.rejectCheck)
+    return imgNano3Checks(rec)
   }
   if (imgExpectedRejected(rec)) {
     // 官方没承诺的参数被上游 4xx 明确拒绝：算预期结果
@@ -2014,7 +2251,7 @@ function ImgApiTestTool() {
     const crossing = imgCaseSetKey(apiType, prev, geminiEndpoint, seedreamFamily) !== imgCaseSetKey(apiType, next, geminiEndpoint, seedreamFamily)
     if (crossing) {
       // 有结果、取消过勾选、改过请求预览，重建都会丢掉
-      const dirty = casesRef.current.some(c => c.result || !c.selected || c.editedPreview != null)
+      const dirty = casesRef.current.some(c => c.result || c.selected !== c.defaultSelected || c.editedPreview != null)
       if (dirty && !window.confirm('切换到这个模型会更换用例列表，当前结果、勾选和编辑过的请求会被重置，确定吗？')) {
         setModel(prev)
         return
@@ -2031,7 +2268,7 @@ function ImgApiTestTool() {
   const switchGeminiEndpoint = (next: ImgGeminiEndpoint) => {
     if (next === geminiEndpoint) return
     if (running) { toastShow('测试进行中，请先停止'); return }
-    const dirty = casesRef.current.some(c => c.result || !c.selected || c.editedPreview != null)
+    const dirty = casesRef.current.some(c => c.result || c.selected !== c.defaultSelected || c.editedPreview != null)
     if (dirty && !window.confirm('切换端点会更换用例列表，当前结果、勾选和编辑过的请求会被重置，确定吗？')) return
     setGeminiEndpoint(next)
     setCases(imgBuildCases('gemini', modelRef.current, next))
@@ -2043,7 +2280,7 @@ function ImgApiTestTool() {
   const switchSeedreamFamily = (next: ImgSeedreamFamily) => {
     if (next === seedreamFamily) return
     if (running) { toastShow('测试进行中，请先停止'); return }
-    const dirty = casesRef.current.some(c => c.result || !c.selected || c.editedPreview != null)
+    const dirty = casesRef.current.some(c => c.result || c.selected !== c.defaultSelected || c.editedPreview != null)
     if (dirty && !window.confirm('切换系列会更换用例列表，当前结果、勾选和编辑过的请求会被重置，确定吗？')) return
     setSeedreamFamily(next)
     setCases(imgBuildCases('seedreamArk', modelRef.current, geminiEndpoint, next))
@@ -2189,7 +2426,7 @@ function ImgApiTestTool() {
     targets: {}, useRef: c.needRef, refThumbs: [], price: null,
     status: 0, respHeaders: {}, reqId: '', sentPreview: '',
     ok: false, error: err, rawSnippet: '', images: [], returnedN: 0, durationMs: 0, checks: [], validationVersion: IMG_VALIDATION_VERSION,
-    ...(apiType === 'gemini' && imgIsNanoBanana21(m) ? { geminiEndpoint } : {}),
+    ...(apiType === 'gemini' && imgIsNanoBanana(m) ? { geminiEndpoint } : {}),
   })
 
   // deferTrim：批量运行里每条只写入，整批结束后统一裁剪一次（裁剪要整库读出再分组）
@@ -2200,7 +2437,9 @@ function ImgApiTestTool() {
     const m = model.trim() || IMG_PLACEHOLDER_MODEL[apiType]
     if (!m.trim()) { toastShow('请填写模型编码'); return }
     let refs = refImagesRef.current
-    if (c.synthRefs && !c.params.markup) {
+    if (c.params.maskEdit) {
+      refs = imgNano3MaskRefs(c.params.maskMime === 'image/jpeg' ? 'image/jpeg' : 'image/png')
+    } else if (c.synthRefs && !c.params.markup) {
       try {
         const made: ImgRef[] = []
         const side = c.synthRefs.size || IMG_SYNTH_SIZE
@@ -2273,10 +2512,10 @@ function ImgApiTestTool() {
         plan.stream = true
         plan.timeoutMs = IMG_SEEDREAM_ARK_SLOW_TIMEOUT_MS
       }
-    } else if (plan.kind === 'json' && plan.body?.stream === true) {
+    } else if (apiType === 'minimax' && plan.kind === 'json' && plan.body?.stream === true) {
       plan.stream = true
       plan.timeoutMs = Math.max(plan.timeoutMs || 0, IMG_MINIMAX_STREAM_TIMEOUT_MS)
-    } else if (plan.stream) {
+    } else if (apiType === 'minimax' && plan.stream) {
       plan.stream = false
       if (!plan.contextIr) plan.timeoutMs = undefined
     }
@@ -2305,6 +2544,11 @@ function ImgApiTestTool() {
       ...(opts.concurrency && opts.concurrency > 1 ? { concurrency: opts.concurrency } : {}),
     }
     try {
+      if (c.params.maskEdit && refs.length >= 2) {
+        const [baseDim, maskDim] = await Promise.all(refs.slice(0, 2).map(r => imgDecodeWithThumb(r.dataUri || null, 1)))
+        rec.targets.maskInputSameSize = baseDim.w > 0 && baseDim.w === maskDim.w && baseDim.h === maskDim.h
+        rec.targets.maskInputSizeText = `${baseDim.w}×${baseDim.h} / ${maskDim.w}×${maskDim.h}`
+      }
       const resolved = await imgResolvePlan(plan, refs)
       rec.sentPreview = imgMakeSentPreview(resolved)
       // 多轮用例：先发第一轮拿 interaction id，再把它填进第二轮的 previous_interaction_id
@@ -2344,7 +2588,7 @@ function ImgApiTestTool() {
         parsed.ok = sse.images.length > 0
         parsed.error = parsed.ok ? null : '流式响应里没有 partial_succeeded 图片'
         parsed.rawSnippet = exec.text
-      } else if (plan.stream && exec.resp.ok) {
+      } else if (plan.stream && exec.resp.ok && apiType === 'minimax') {
         const sse = imgParseMinimaxSse(exec.text)
         parsed.minimaxEcho = sse.echo
         parsed.images = sse.images.map(im => ({ url: im.url, dataUri: null, mimeType: null, carrier: 'url' as const }))
@@ -2384,15 +2628,18 @@ function ImgApiTestTool() {
           if (!dataUri && im.url && (!dim.w || !dim.h || apiType === 'seedreamArk')) dataUri = await imgUrlToDataURI(im.url)
           let thumb: string | null = null
           let alphaRatio: number | undefined
-          if (dataUri) {
-            const decoded = await imgDecodeWithThumb(dataUri, 160, { alpha: targets.bgReq === 'transparent' })
+          const sniffedMime = dataUri ? sniffImageMime(dataUri) : null
+          const isSvgBytes = sniffedMime === 'image/svg+xml'
+          // SVG 不交给 <img> 栅格化：远程返回的矢量原文只做字节/结构分析，页面不把它当图片文档加载。
+          if (dataUri && !isSvgBytes) {
+            const decoded = await imgDecodeWithThumb(dataUri, 160, { alpha: targets.bgReq === 'transparent' || !!targets.nano3 })
             thumb = decoded.thumb
             alphaRatio = decoded.alphaRatio
             if (!dim.w || !dim.h) dim = { w: decoded.w, h: decoded.h }
           }
+          const svgSummary = isSvgBytes ? imgAnalyzeSvgDataUri(dataUri) : null
           const uriFormat = imgDetectUriFormat(dataUri)
           const labelFmt = imgFormatToken(uriFormat !== 'unknown' ? uriFormat : imgDetectResponseFormat(im.mimeType, im.url))
-          const sniffedMime = dataUri ? sniffImageMime(dataUri) : null
           const sniffed = sniffedMime ? imgFormatToken(sniffedMime) : undefined
           // SVG 只认文件头。请求上的 image/svg+xml 是我们自己盖的，认不出时不能拿它顶上。
           const format = targets.svg
@@ -2411,6 +2658,7 @@ function ImgApiTestTool() {
             carrier: im.carrier,
             ...(alphaRatio != null ? { alphaRatio } : {}),
             ...(gifFrames !== undefined ? { gifFrames } : {}),
+            ...(svgSummary ? { svg: svgSummary } : {}),
           })
         }
         rec.images = imgs
@@ -2842,7 +3090,7 @@ function ImgApiTestTool() {
 
     // 没记模型名就沿用输入框里的，保证用例集与模型框一致
     const nextModel = batch.models[0] || modelRef.current
-    const latestNano = [...batch.records].filter(r => imgIsNanoBanana21(r.model)).sort((a, b) => b.time - a.time)[0]
+    const latestNano = [...batch.records].filter(r => imgIsNanoBanana(r.model)).sort((a, b) => b.time - a.time)[0]
     const nextEndpoint = latestNano ? imgRecordGeminiEndpoint(latestNano)! : geminiEndpoint
     const nanoEnds = new Set(batch.records.map(r => imgRecordGeminiEndpoint(r)).filter((x): x is ImgGeminiEndpoint => !!x))
     // seedreamArk 批次里记了当时用的系列；模型框认不出的按它还原选择器
@@ -2930,7 +3178,7 @@ function ImgApiTestTool() {
                 </p>
               </div>
             )}
-            {apiType === 'gemini' && imgIsNanoBanana21(model) && (
+            {apiType === 'gemini' && imgIsNanoBanana(model) && (
               <div className="mt-2">
                 <SegmentedControl className="w-full" value={geminiEndpoint} onChange={v => switchGeminiEndpoint(v as ImgGeminiEndpoint)} options={[
                   { value: 'interactions', label: 'Interactions' },
@@ -2938,7 +3186,7 @@ function ImgApiTestTool() {
                 ]} />
                 <p className="text-[11px] mt-1.5" style={{ color: 'var(--t3)' }}>
                   {geminiEndpoint === 'generateContent'
-                    ? `此模型按 generateContent 发送：POST /v1/models/${model.trim()}:generateContent`
+                    ? `此模型按 generateContent 发送：POST /${imgIsNanoBanana3(model) ? 'v1beta' : 'v1'}/models/${model.trim()}:generateContent`
                     : '此模型按官方 Interactions 发送：POST /v1beta/interactions'}
                 </p>
               </div>

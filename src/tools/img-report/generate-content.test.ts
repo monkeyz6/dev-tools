@@ -5,6 +5,7 @@ import {
   imgGenerateContentGrounded,
   imgGenerateContentImageTokens,
   imgIsThoughtPart,
+  imgParseGenerateContentSse,
 } from './generate-content.ts'
 
 describe('imgIsThoughtPart', () => {
@@ -67,5 +68,22 @@ describe('imgGenerateContentExtraChecks', () => {
     assert.equal(missing[0].info, true)
     assert.equal(missing[1].pass, false)
     assert.deepEqual(imgGenerateContentExtraChecks({ generateContent: false, searchReq: false, imageTokens: 1, grounded: true }), [])
+  })
+})
+
+
+describe('imgParseGenerateContentSse', () => {
+  it('聚合 data 帧，忽略 [DONE]，坏 JSON 单独计数', () => {
+    const text = 'data: {"candidates":[]}\n\ndata: [DONE]\n\ndata: {bad}\n\ndata: {"usageMetadata":{}}\n\n'
+    const r = imgParseGenerateContentSse(text)
+    assert.equal(r.events.length, 2)
+    assert.equal(r.done, true)
+    assert.equal(r.invalid, 1)
+    assert.deepEqual(r.last, { usageMetadata: {} })
+  })
+  it('没有 data 帧时 last 为 null；事件与注释行不影响解析', () => {
+    assert.deepEqual(imgParseGenerateContentSse('event: message\n\n').events, [])
+    const r = imgParseGenerateContentSse(': ping\n\ndata: {"a":1}\n\n')
+    assert.deepEqual(r.events, [{ a: 1 }])
   })
 })

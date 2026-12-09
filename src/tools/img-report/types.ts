@@ -51,6 +51,14 @@ export interface ImgC2paResult {
   note: string | null
 }
 
+export interface ImgSvgSummary {
+  bytes: number
+  root: boolean
+  textCount: number
+  groupCount: number
+  selfContained: boolean
+}
+
 export interface ImgRecImage {
   dataUri: string | null
   thumb: string | null
@@ -66,6 +74,8 @@ export interface ImgRecImage {
   alphaRatio?: number
   /** 请求了 frame_count 时，从 GIF 图像块数出来。读不出为 null。旧记录没有。 */
   gifFrames?: number | null
+  /** Nano 3 SVG 的结构摘要。历史不存 SVG 原文，只存这份摘要。 */
+  svg?: ImgSvgSummary
 }
 
 /** nano 模型在 Interactions 与 generateContent 之间的选择。旧记录没有该字段。 */
@@ -75,6 +85,10 @@ export type ImgGeminiEndpoint = 'interactions' | 'generateContent'
 export interface ImgGenerateContentMeta {
   imageTokens: number | null
   grounded: boolean
+  /** 响应确实按 SSE 帧聚合而来。普通 JSON 没有该字段。 */
+  streamed?: boolean
+  /** 非成图的 thought 图片/步骤证据；只用于放宽 token 对账。 */
+  thoughtSteps?: number
 }
 
 /** Interactions 响应里与「是否与官方一致」有关的字段 */

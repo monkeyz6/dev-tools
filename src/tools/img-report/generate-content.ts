@@ -78,6 +78,23 @@ export function imgGenerateContentImageTokens(json: unknown): number | null {
   return null
 }
 
+
+/** streamGenerateContent?alt=sse 的 data 事件。每个事件都是一帧 GenerateContentResponse JSON。 */
+export function imgParseGenerateContentSse(text: string): { events: any[]; last: any | null; done: boolean; invalid: number } {
+  const events: any[] = []
+  let done = false
+  let invalid = 0
+  for (const block of String(text || '').split(/\r?\n\r?\n/)) {
+    const dataLines = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart())
+    if (!dataLines.length) continue
+    const payload = dataLines.join('\n').trim()
+    if (!payload) continue
+    if (payload === '[DONE]') { done = true; continue }
+    try { events.push(JSON.parse(payload)) } catch { invalid++ }
+  }
+  return { events, last: events.length ? events[events.length - 1] : null, done, invalid }
+}
+
 /** generateContent 追加的校验。token 永远是 info；搜索只在请求带了工具时出现。 */
 export function imgGenerateContentExtraChecks(input: {
   generateContent: boolean
