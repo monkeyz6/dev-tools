@@ -8,11 +8,12 @@ function cse(id: string, kind: VideoCaseKind = 't2v', expect = 'success') {
 }
 
 describe('videoScheduleDeps', () => {
-  it('素材登记（含不传 Name）等素材组；查询/列表等素材登记', () => {
+  it('素材登记（含不传 Name / 宽度过小）等素材组；查询/列表等素材登记', () => {
     const list = [
       cse('material-group', 'material-group'),
       cse('material-assets', 'material-assets'),
       cse('material-asset-empty-name', 'material-asset-empty-name'),
+      cse('material-asset-error', 'material-asset-error', 'reject'),
       cse('material-asset-get', 'material-asset-get'),
       cse('material-asset-list', 'material-asset-list'),
     ]
@@ -20,8 +21,9 @@ describe('videoScheduleDeps', () => {
     assert.deepEqual(deps[0], [])
     assert.deepEqual(deps[1], [0])
     assert.deepEqual(deps[2], [0])
-    assert.deepEqual(deps[3], [1])
+    assert.deepEqual(deps[3], [0])
     assert.deepEqual(deps[4], [1])
+    assert.deepEqual(deps[5], [1])
   })
 
   it('素材库开：带素材位的用例等素材登记；文生 / 拒绝首帧不等', () => {

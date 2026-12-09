@@ -26,7 +26,7 @@ export function videoWorkbenchExpect(hasResult: boolean, stored: VideoExpect | u
   return live
 }
 
-const VIDEO_CAPABILITY_ORDER = ['request', 'task', 'prompt', 'taskType', 'videoUrl', 'officialHost', 'probe', 'resolution', 'duration', 'ratio', 'audio', 'echo', 'watermark', 'usage', 'external', 'taskList', 'lastFrame', 'draft', 'reject', 'material', 'voice', 'element', 'resource', 'bill', 'assetList', 'cleanup'] as const
+const VIDEO_CAPABILITY_ORDER = ['request', 'task', 'prompt', 'taskType', 'videoUrl', 'officialHost', 'probe', 'resolution', 'duration', 'ratio', 'audio', 'echo', 'watermark', 'usage', 'external', 'taskList', 'lastFrame', 'draft', 'reject', 'passthrough', 'material', 'voice', 'element', 'resource', 'bill', 'assetList', 'cleanup'] as const
 const VIDEO_CAPABILITY_LABEL: Record<string, string> = {
   request: '接口连通',
   task: '任务成功',
@@ -47,6 +47,7 @@ const VIDEO_CAPABILITY_LABEL: Record<string, string> = {
   lastFrame: '返回尾帧',
   draft: '样片复用',
   reject: '拒绝 / 审核',
+  passthrough: '错误透传',
   material: '素材登记',
   voice: '音色资源',
   element: '主体资源',
@@ -76,6 +77,10 @@ function videoCapabilityKey(rawName: string): string | null {
   if (rawName.startsWith('尾帧')) return 'lastFrame'
   if (rawName.startsWith('样片复用')) return 'draft'
   if (rawName === '预期拒绝' || rawName === '预期不支持') return 'reject'
+  // 素材错误透传用例的核心校验：HTTP 严格 400、Error 位置与 Code / Message 透传、未建出素材。
+  // 不进矩阵的话「预期拒绝」任意 4xx 就过，能力一览会把透传失败的批次标绿；
+  // 「素材未创建」以素材开头，须先于下面的 material 规则命中，否则泄漏素材会错打红「素材登记」
+  if (rawName === 'HTTP 状态' || rawName === '错误位置' || rawName === '错误 Code' || rawName === '错误 Message' || rawName === '素材未创建') return 'passthrough'
   if (rawName.startsWith('素材') || rawName.startsWith('素材组')) return 'material'
   if (rawName === 'voice_id' || rawName === 'voice_name' || rawName === 'trial_url') return 'voice'
   if (rawName === 'owned_by') return 'resource'

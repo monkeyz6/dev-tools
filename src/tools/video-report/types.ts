@@ -18,6 +18,7 @@ export type VideoCaseKind =
   | 'material-group'
   | 'material-assets'
   | 'material-asset-empty-name'
+  | 'material-asset-error'
   | 'material-asset-get'
   | 'material-asset-list'
   | 't2v'
@@ -84,6 +85,8 @@ export interface VideoCaseDef {
   requires?: VideoCaseRequirement
   /** MiniMax 参考图张数。同一左栏 URL 重复这么多次，不写进 Seedance 的 params。 */
   refImageCount?: number
+  /** 素材错误透传用例：登记一张上游必拒的素材，核对 Error 的 Code / Message 透传 */
+  assetError?: { url: string; code: string; messageIncludes: string }
 }
 
 export const VIDEO_MATERIAL_DEFS: VideoCaseDef[] = [
@@ -96,6 +99,19 @@ export const VIDEO_MATERIAL_DEFS: VideoCaseDef[] = [
     kind: 'material-asset-empty-name',
     params: {},
     expect: 'success',
+  },
+  {
+    id: 'material-asset-error',
+    name: '素材登记 · 宽度过小',
+    desc: 'CreateAsset 登记内置 216×384 小图（宽度 <300px，tos.daerai.com，上游必拒）。核对渠道严格 HTTP 400、Error 落在 ResponseMetadata.Error、Code 精确透传 InvalidParameter.WidthTooSmall、Message 含 "between 300px and 6000px"、未建出素材；同步拒绝，不轮询 GetAsset',
+    kind: 'material-asset-error',
+    params: {},
+    expect: 'reject',
+    assetError: {
+      url: 'https://tos.daerai.com/uploads/1791206938824.png',
+      code: 'InvalidParameter.WidthTooSmall',
+      messageIncludes: 'between 300px and 6000px',
+    },
   },
   {
     id: 'material-asset-get',
@@ -118,7 +134,7 @@ export const VIDEO_MATERIAL_DEFS: VideoCaseDef[] = [
 /** 素材 OpenAPI，不走生成任务的查询与错误体 */
 export function videoIsMaterialKind(kind: string | null | undefined): boolean {
   return kind === 'material-group' || kind === 'material-assets' || kind === 'material-asset-empty-name'
-    || kind === 'material-asset-get' || kind === 'material-asset-list'
+    || kind === 'material-asset-error' || kind === 'material-asset-get' || kind === 'material-asset-list'
 }
 
 /** 480p 用例搭载的终端用户标识：固定、不含个人信息 */
@@ -342,6 +358,12 @@ export interface VideoRecord {
     responses: unknown[]
     expected: { id: string; name: string; assetType: string; groupId: string }[]
     queried: boolean
+  } | null
+  /** 仅「素材登记 · 宽度过小」：实际请求与 CreateAsset 响应，供错误透传校验。未发请求时不写 */
+  assetError?: {
+    requestBody: unknown
+    createJson: unknown
+    expected: { code: string; messageIncludes: string }
   } | null
 }
 

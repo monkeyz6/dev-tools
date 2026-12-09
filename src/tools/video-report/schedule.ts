@@ -35,8 +35,8 @@ export function videoScheduleDeps(
     const c = list[i]
     const d = deps[i]
     const id = c.def.id
-    // 素材组 → 素材登记（含「不传 Name」那条；登记要写本轮的素材组 id）
-    if (id === 'material-assets' || id === 'material-asset-empty-name') {
+    // 素材组 → 素材登记（含「不传 Name」与「宽度过小」错误透传；登记要写本轮的素材组 id）
+    if (id === 'material-assets' || id === 'material-asset-empty-name' || id === 'material-asset-error') {
       d.push(...firstEarlier(i, x => x.def.id === 'material-group'))
     }
     // 素材查询 / 素材列表 ← 素材登记（查的是本轮登记出的素材 id）

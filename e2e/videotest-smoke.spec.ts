@@ -355,6 +355,128 @@ test('素材登记不传 Name：请求无 Name，返回按官方字段核对', a
   await expect(page.locator('[data-case-name="素材登记 · 不传 Name"]')).toContainText('✓')
 })
 
+test('素材登记宽度过小：400 与 Error Code / Message 透传核对', async ({ page }) => {
+  const creates: any[] = []
+  await page.route(url => /[?&]Action=/.test(String(url)), async route => {
+    if (route.request().method() === 'OPTIONS') {
+      await route.fulfill({ status: 204, headers: CORS })
+      return
+    }
+    const action = new URL(route.request().url()).searchParams.get('Action') || ''
+    const body = route.request().postDataJSON()
+    if (action === 'CreateAssetGroup') {
+      await route.fulfill({
+        status: 200, contentType: 'application/json', headers: CORS,
+        body: JSON.stringify({ ResponseMetadata: { Action: 'CreateAssetGroup', Version: '2024-01-01', RequestId: 'req-g' }, Result: { Id: 'group-err' } }),
+      })
+      return
+    }
+    if (action === 'CreateAsset') {
+      creates.push(body)
+      await route.fulfill({
+        status: 400, contentType: 'application/json', headers: CORS,
+        body: JSON.stringify({
+          ResponseMetadata: {
+            RequestId: '202610270755083823216198268d9d6GOkb8JCs',
+            Action: 'CreateAsset',
+            Version: '2024-01-01',
+            Service: 'ark',
+            Region: 'cn-beijing',
+            Error: { Code: 'InvalidParameter.WidthTooSmall', Message: 'Width must be between 300px and 6000px.', Data: null },
+          },
+        }),
+      })
+      return
+    }
+    await route.fulfill({ status: 404, body: 'no' })
+  })
+
+  await page.goto('/tools/videotest')
+  await page.getByRole('button', { name: '渠道管理', exact: true }).click()
+  await page.getByPlaceholder('例如：主线-oinone').fill('宽度透传')
+  await page.getByPlaceholder('https://api.oinone.top').fill('https://mock.example')
+  await page.getByPlaceholder('sk-xxxxxxxx').fill('sk-test-1234567890')
+  await page.getByRole('button', { name: '保存渠道' }).click()
+  await page.getByRole('button', { name: '批量测试', exact: true }).click()
+  await page.getByRole('switch').click()
+  await expect(page.getByText('素材登记 · 宽度过小', { exact: true })).toBeVisible()
+
+  await page.getByText('素材登记 · 宽度过小', { exact: true }).click()
+  const preview = page.locator('[data-case-name="素材登记 · 宽度过小"] textarea')
+  await expect(preview).toContainText('tos.daerai.com/uploads/1791206938824.png')
+  await expect(preview).toContainText('"Name": ""')
+  await expect(preview).toContainText('"AssetType": "Image"')
+
+  const selectAll = page.locator('label:has-text("全选") input[type="checkbox"]')
+  if (!await selectAll.isChecked()) await selectAll.check()
+  await selectAll.uncheck()
+  for (const name of ['素材组', '素材登记 · 宽度过小']) {
+    await page.locator(`[data-case-name="${name}"] input[type="checkbox"]`).check()
+  }
+  await page.getByRole('button', { name: '▶ 运行选中' }).click()
+  await expect(page.getByText('批量测试结束')).toBeVisible({ timeout: 20000 })
+
+  expect(creates).toHaveLength(1)
+  expect(creates[0]).toMatchObject({ GroupId: 'group-err', Name: '', AssetType: 'Image' })
+  expect(String(creates[0].URL)).toContain('tos.daerai.com/uploads/1791206938824.png')
+
+  const checkRow = (name: string) => page.locator('[data-case-name="素材登记 · 宽度过小"] tr').filter({ hasText: name })
+  for (const name of ['预期拒绝', 'HTTP 状态', '错误位置', '错误 Code', '错误 Message', '素材未创建']) {
+    await expect(checkRow(name)).not.toContainText('未通过')
+  }
+  await expect(page.locator('[data-case-name="素材登记 · 宽度过小"]')).toContainText('✓')
+  await expect(page.locator('[data-case-name="素材登记 · 宽度过小"]')).toContainText('InvalidParameter.WidthTooSmall')
+})
+
+test('素材登记宽度过小被吞掉：200 建出素材时工作台标「未被拒绝」而不是「请求异常」', async ({ page }) => {
+  await page.route(url => /[?&]Action=/.test(String(url)), async route => {
+    if (route.request().method() === 'OPTIONS') {
+      await route.fulfill({ status: 204, headers: CORS })
+      return
+    }
+    const action = new URL(route.request().url()).searchParams.get('Action') || ''
+    if (action === 'CreateAssetGroup') {
+      await route.fulfill({
+        status: 200, contentType: 'application/json', headers: CORS,
+        body: JSON.stringify({ ResponseMetadata: { Action: 'CreateAssetGroup', Version: '2024-01-01', RequestId: 'req-g' }, Result: { Id: 'group-swallow' } }),
+      })
+      return
+    }
+    if (action === 'CreateAsset') {
+      // 网关吞掉宽度校验：200 直接建出素材
+      await route.fulfill({
+        status: 200, contentType: 'application/json', headers: CORS,
+        body: JSON.stringify({ ResponseMetadata: { Action: 'CreateAsset', Version: '2024-01-01', RequestId: 'req-c' }, Result: { Id: 'asset-leaked-1' } }),
+      })
+      return
+    }
+    await route.fulfill({ status: 404, body: 'no' })
+  })
+
+  await page.goto('/tools/videotest')
+  await page.getByRole('button', { name: '渠道管理', exact: true }).click()
+  await page.getByPlaceholder('例如：主线-oinone').fill('吞掉宽度')
+  await page.getByPlaceholder('https://api.oinone.top').fill('https://mock.example')
+  await page.getByPlaceholder('sk-xxxxxxxx').fill('sk-test-1234567890')
+  await page.getByRole('button', { name: '保存渠道' }).click()
+  await page.getByRole('button', { name: '批量测试', exact: true }).click()
+  await page.getByRole('switch').click()
+
+  const selectAll = page.locator('label:has-text("全选") input[type="checkbox"]')
+  if (!await selectAll.isChecked()) await selectAll.check()
+  await selectAll.uncheck()
+  for (const name of ['素材组', '素材登记 · 宽度过小']) {
+    await page.locator(`[data-case-name="${name}"] input[type="checkbox"]`).check()
+  }
+  await page.getByRole('button', { name: '▶ 运行选中' }).click()
+  await expect(page.getByText('批量测试结束')).toBeVisible({ timeout: 20000 })
+
+  const row = page.locator('[data-case-name="素材登记 · 宽度过小"]')
+  await expect(row).toContainText('✕ 未被拒绝')
+  await expect(row).not.toContainText('请求异常')
+  await expect(row).toContainText('建出了素材 asset-leaked-1')
+})
+
 test('素材查询与列表：官方字段、https 链接，Active 显示成功', async ({ page }) => {
   const created = new Map<string, { Id: string; Name: string; AssetType: string; GroupId: string }>()
   const lists: any[] = []

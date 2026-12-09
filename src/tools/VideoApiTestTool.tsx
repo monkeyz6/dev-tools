@@ -18,6 +18,7 @@ import {
   omniMaterializeRequest, omniParseSubmit, omniPollUrl, omniPreviewBody, omniScrubBody, omniScrubValue,
 } from './video-report/google-omni'
 import { videoAssetEmptyNameChecks } from './video-report/asset-empty-name'
+import { videoAssetErrorChecks } from './video-report/asset-error'
 import { VIDEO_ASSET_QUERY_MAX, VIDEO_ASSET_QUERY_WAIT_MS, videoAssetListBody, videoAssetQueryChecks, videoMaterialAssetsFromRecords, videoNamedAssets, videoScoreGetAsset, videoScoreListAssets } from './video-report/asset-query'
 import { formatVideoTaskError, parseVideoTaskError, videoBuildErrorBodyChecks, videoShouldCheckErrorBody } from './video-report/errors'
 import { videoOfficialLink, videoOfficialUrlVerdict } from './video-report/official-url'
@@ -411,6 +412,21 @@ function videoBuildPlan(def: VideoCaseDef, model: string, prompt: string, urls: 
       targets: {},
     }
   }
+  if (kind === 'material-asset-error') {
+    const url = def.assetError?.url || ''
+    return {
+      plan: {
+        kind: 'openapi',
+        method: 'POST',
+        endpoint: videoAssetEndpoint('CreateAsset'),
+        headers: { Authorization: 'Bearer {{APIKEY}}', 'Content-Type': 'application/json' },
+        body: { GroupId: assets?.groupId || '{{GROUP_ID}}', Name: '', URL: url, AssetType: 'Image' },
+      },
+      skipped: [],
+      missing: !assets?.groupId ? '素材组尚未创建' : (!url ? '用例缺少内置素材 URL' : null),
+      targets: {},
+    }
+  }
   if (kind === 'material-asset-get') {
     const named = videoNamedAssets(assets)
     return {
@@ -521,7 +537,9 @@ function videoIsNegative(rec: Pick<VideoRecord, 'expect'>): boolean {
 
 /** 拒绝 / 不支持类的判定：提交 4xx 或任务 failed 都算「已按预期拒绝」，真出片才算没拒 */
 function videoNegativeOutcome(rec: VideoRecord): { rejected: boolean; produced: boolean; actual: string } {
-  const produced = videoTaskSucceeded(rec.taskStatus || '') && (!!rec.videoUrl || rec.targets.mgmtProduced === true)
+  // mgmtProduced 只在资源确实建出时写入（Kling 是任务成功且查到资源，素材错误透传是同步返回 Result.Id），
+  // 不需要 taskStatus 佐证；生成类仍要求任务成功且有成片地址，与报告侧 videoNegativeProduced 口径一致
+  const produced = rec.targets.mgmtProduced === true || (videoTaskSucceeded(rec.taskStatus || '') && !!rec.videoUrl)
   const http4xx = rec.status >= 400 && rec.status < 500
   // 提交 4xx 不会写入 taskId；查询 4xx 已有 taskId，只是轮询终态，不能算模型拒绝
   const submitRejected = http4xx && !rec.taskId
@@ -561,6 +579,9 @@ function videoBuildChecks(rec: VideoRecord): VideoCheck[] {
     if (rec.expect === 'reject') {
       checks.push({ name: '预期拒绝', target: '4xx 或任务 failed', actual: out.actual, pass: out.rejected })
       if (videoShouldCheckErrorBody(rec)) checks.push(...videoBuildErrorBodyChecks(rec))
+      if (rec.kind === 'material-asset-error' && rec.assetError) {
+        checks.push(...videoAssetErrorChecks({ ...rec.assetError, status: rec.status }))
+      }
       return checks
     }
     if (!out.produced) {
@@ -1533,6 +1554,43 @@ function VideoApiTestTool() {
       } else {
         rec.ok = httpOk
         if (!httpOk) rec.error = `HTTP ${rec.status}`
+      }
+      rec.checks = videoBuildChecks(rec)
+      return
+    }
+
+    if (c.kind === 'material-asset-error') {
+      const groupId = assetsRef.current.groupId
+      if (!groupId) {
+        rec.ok = false
+        rec.error = '请先运行「创建素材组」'
+        rec.checks = videoBuildChecks(rec)
+        return
+      }
+      const body: Record<string, unknown> = { ...plan.body }
+      if (body.GroupId === '{{GROUP_ID}}' || body.GroupId == null || body.GroupId === '') body.GroupId = groupId
+      rec.sentPreview = JSON.stringify(body, null, 2)
+      const resp = await videoFetch(videoSeedanceUrl(ch.baseUrl, videoAssetEndpoint('CreateAsset')), VIDEO_REQUEST_TIMEOUT_MS, {
+        method: 'POST', headers: videoHeaders(apiKey), body: JSON.stringify(body),
+      })
+      const text = await resp.text()
+      rec.status = resp.status
+      rec.respHeaders = Object.fromEntries(resp.headers.entries())
+      const json = videoParseJson(text)
+      const metaRequestId = json?.ResponseMetadata?.RequestId
+      rec.reqId = rec.respHeaders['x-oneapi-request-id'] || rec.respHeaders['x-request-id'] || (typeof metaRequestId === 'string' ? metaRequestId : '')
+      rec.rawSnippet = videoFormatBody(text)
+      const expected = c.def.assetError
+        ? { code: c.def.assetError.code, messageIncludes: c.def.assetError.messageIncludes }
+        : { code: 'InvalidParameter.WidthTooSmall', messageIncludes: 'between 300px and 6000px' }
+      rec.assetError = { requestBody: body, createJson: json, expected }
+      const errMsg = videoOpenApiError(json, resp.status, text)
+      if (errMsg) rec.error = errMsg
+      // 拒绝是同步的，不轮询 GetAsset；意外建出素材记 mgmtProduced（报告标「未被拒绝」），id 留下便于人工清理
+      const id = json?.Result?.Id || json?.Result?.id
+      if (typeof id === 'string' && id !== '') {
+        rec.targets.mgmtProduced = true
+        rec.taskId = id
       }
       rec.checks = videoBuildChecks(rec)
       return
