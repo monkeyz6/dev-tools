@@ -55,7 +55,7 @@ export function imgNano3Targets(params: Record<string, any>, endpoint: 'interact
     t.alphaReq = true
     t.formatReq = 'png'
   }
-  if (params.nano3Feature === 'opaque') t.formatReq = 'jpeg'
+  if (params.nano3Feature === 'opaque' && !params.outputMime) t.formatReq = 'jpeg'
   if (params.nano3Feature === 'instanceSeg') {
     t.exactW = 512
     t.exactH = 512
@@ -81,7 +81,7 @@ export function imgNano3Targets(params: Record<string, any>, endpoint: 'interact
   return t
 }
 
-/** 从实际发送/编辑后的请求体识别 upscale 显式输出 MIME；没写则 opaque 默认可按 JPEG。 */
+/** 从实际发送/编辑后的请求体识别显式输出 MIME；调用方只在省略时套 opaque 默认 JPEG。 */
 export function imgNano3UpscaleMimeFromBody(body: any, endpoint: 'interactions' | 'generateContent'): string | null {
   let value: unknown = null
   if (endpoint === 'generateContent') {
@@ -102,7 +102,7 @@ export function imgNano3MigrationTargets(rec: ImgRecord): Record<string, any> {
     delete t.resolutionTierBaseReq
     delete t.resolutionTierLabelReq
   }
-  if (t.nano3Feature === 'upscale') {
+  if (t.nano3Feature === 'upscale' || t.nano3Feature === 'opaque') {
     const explicit = imgNano3UpscaleMimeFromBody(sentBody(rec), t.nano3Endpoint === 'generateContent' ? 'generateContent' : 'interactions')
     // upscale 不套请求里的 4K/8K 栅格档：512×512 正向用例实测固定出 2048×2048、按 2K 计费。
     t.exactW = 2048
@@ -343,7 +343,8 @@ function svgNumericLength(value: string | null | undefined): number {
   return m ? Number(m[1]) : 0
 }
 
-function cssReferenceValues(css: string): string[] {
+function cssReferenceValues(cssInput: string): string[] {
+  const css = cssInput.replace(/\/\*[\s\S]*?\*\//g, '')
   const out: string[] = []
   const urlRe = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\)/gi
   let m: RegExpExecArray | null
@@ -459,7 +460,7 @@ export function imgAnalyzeSvgDataUri(dataUri: string | null | undefined): ImgSvg
     for (const [name, value] of Object.entries(tag.attrs)) {
       const local = xmlLocalName(name)
       if ((local === 'href' || local === 'src') && externalCssReference(value)) externalResource = true
-      if (name === 'style' && cssReferenceValues(value).some(externalCssReference)) externalResource = true
+      if ((name === 'style' || value.includes('url(')) && cssReferenceValues(value).some(externalCssReference)) externalResource = true
     }
   }
   for (const css of parsed.styleTexts) if (cssReferenceValues(css).some(externalCssReference)) externalResource = true
@@ -486,10 +487,10 @@ export function imgNano3RejectChecks(status: number, raw: string, rejectCheck = 
   const st = typeof err?.status === 'string' ? err.status : null
   const type = typeof err?.type === 'string' ? err.type : null
   const message = typeof err?.message === 'string' && err.message.trim() ? err.message.trim() : null
-  const native = !!st && st.includes('INVALID_ARGUMENT')
   const invalidCombination = !!message && /invalid (?:argument|parameter|value)|(?:combination|parameters?|arguments?|values?)[^.\n]*(?:invalid|unsupported|not supported)/i.test(message)
   const unsupportedParameter = !!message && /(?:unsupported|not supported)[^.\n]*(?:parameter|argument|combination|input|image|mask|upscale|aspect|mime|background|text|resolution|size)|(?:parameter|argument|combination|input|image|mask|upscale|aspect|mime|background|text|resolution|size)[^.\n]*(?:unsupported|not supported)/i.test(message)
   const unrelatedUpstream = !!message && /user location|location is not supported|country|region|billing|quota|rate limit|permission|unauthori[sz]ed|api key|authentication|credit|balance/i.test(message)
+  const native = !!st && st.includes('INVALID_ARGUMENT') && (invalidCombination || unsupportedParameter) && !unrelatedUpstream
   const proxied = type === 'upstream_error' && code === 400 && (invalidCombination || unsupportedParameter) && !unrelatedUpstream
   return [
     { name: rejectCheck, target: 'HTTP 400 拒绝', actual: `HTTP ${status || 0}`, pass: status === 400 },
@@ -551,7 +552,9 @@ function maskRequestEvidence(rec: ImgRecord): { pass: boolean; actual: string } 
     const input = body?.input
     if (!Array.isArray(input)) return { pass: false, actual: 'input 不是 content array' }
     for (const item of input) {
-      const role = item?.annotations?.[0]?.reference_type
+      const annotations = Array.isArray(item?.annotations) ? item.annotations : []
+      const annotation = annotations.find((x: any) => x?.type === 'image_metadata' || x?.type === 'imageMetadata' || x?.reference_type || x?.referenceType)
+      const role = annotation?.reference_type || annotation?.referenceType
       if (role === 'base_image') base++
       if (role === 'mask') {
         mask++
@@ -591,13 +594,15 @@ function imageOnlyEvidence(rec: ImgRecord): { pass: boolean; actual: string } {
     if (!parts) return { pass: false, actual: 'contents.parts 缺失' }
     const images = parts.filter(generateContentImagePart).length
     const text = parts.filter((p: any) => typeof p?.text === 'string' && p.text.trim()).length
-    return { pass: images > 0 && text === 0, actual: `${images} 张图片 · ${text} 段文本` }
+    const invalid = parts.filter((p: any) => !generateContentImagePart(p) && !(typeof p?.text === 'string')).length
+    return { pass: images >= 1 && images <= 14 && text === 0 && invalid === 0, actual: `${images} 张图片 · ${text} 段文本 · ${invalid} 个非图片载荷` }
   }
   const input = body?.input
   if (!Array.isArray(input)) return { pass: false, actual: 'input 不是 content array' }
   const images = input.filter((x: any) => x?.type === 'image').length
   const text = input.filter((x: any) => x?.type === 'text' && String(x?.text || '').trim()).length
-  return { pass: images > 0 && text === 0, actual: `${images} 张图片 · ${text} 段文本` }
+  const invalid = input.filter((x: any) => x?.type !== 'image' && x?.type !== 'text').length
+  return { pass: images >= 1 && images <= 14 && text === 0 && invalid === 0, actual: `${images} 张图片 · ${text} 段文本 · ${invalid} 个非图片载荷` }
 }
 
 function generateContentModelEcho(rec: ImgRecord): string | null {
@@ -692,7 +697,7 @@ export function imgNano3Checks(rec: ImgRecord): ImgCheck[] {
   })
   if (t.formatReq && feature !== 'layers') {
     rec.images.forEach((im, i) => {
-      if (fmt(im.format) === 'svg') return
+      if (fmt(im.format) === 'svg' && t.svgReq) return
       const tag = rec.images.length > 1 ? `图${i + 1} ` : ''
       c.push({ name: tag + '输出格式', target: t.formatReq, actual: im.format, pass: fmt(im.format) === fmt(String(t.formatReq)) })
     })
@@ -762,8 +767,11 @@ export function imgNano3Checks(rec: ImgRecord): ImgCheck[] {
   if (t.maskReq) {
     const req = maskRequestEvidence(rec)
     c.push({ name: 'base/mask 标注', target: '1×BASE_IMAGE + 1×PNG MASK', actual: req.actual, pass: req.pass })
-    const same = t.maskInputSameSize === true
-    c.push({ name: 'base/mask 尺寸', target: '两张输入同尺寸', actual: String(t.maskInputSizeText || '未采样'), pass: same })
+    if (typeof t.maskInputSameSize === 'boolean') {
+      c.push({ name: 'base/mask 尺寸', target: '两张输入同尺寸', actual: String(t.maskInputSizeText || '未采样'), pass: t.maskInputSameSize === true })
+    } else {
+      c.push({ name: 'base/mask 尺寸', target: '两张输入同尺寸', actual: `${String(t.maskInputSizeText || '未采样')} · 无法验证`, pass: true, info: true })
+    }
   }
   if (feature === 'objectCutout') {
     const im = rec.images[0]
@@ -775,7 +783,11 @@ export function imgNano3Checks(rec: ImgRecord): ImgCheck[] {
   }
   if (feature === 'upscale') {
     const input = imageOnlyEvidence(rec)
-    c.push({ name: 'image-only input', target: '只含图片，无文本', actual: input.actual, pass: input.pass })
+    c.push({ name: 'image-only input', target: '1～14 张图片，无文本/非图片载荷', actual: input.actual, pass: input.pass })
+    const body = sentBody(rec)
+    const imageConfig = body?.generationConfig?.imageConfig || body?.generationConfig?.image_config || body?.response_format?.image_config || body?.responseFormat?.imageConfig || {}
+    const aspect = imageConfig.aspectRatio ?? imageConfig.aspect_ratio ?? body?.response_format?.aspect_ratio ?? body?.responseFormat?.aspectRatio
+    c.push({ name: 'upscale 比例字段', target: '不带 aspect_ratio/aspectRatio', actual: aspect ? String(aspect) : '未带', pass: !aspect })
     const im = rec.images.find(x => fmt(x.format) !== 'svg')
     c.push({ name: 'Output resolution', target: '2048×2048', actual: im ? `${im.w}×${im.h}` : '无图片', pass: im?.w === 2048 && im?.h === 2048 })
   }

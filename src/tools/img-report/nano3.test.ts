@@ -108,7 +108,7 @@ describe('SVG 摘要与 Gemini 错误体', () => {
   })
 
   it('严格拒绝必须同时满足 HTTP 400 与 Gemini INVALID_ARGUMENT 错误结构', () => {
-    const good = imgNano3RejectChecks(400, JSON.stringify({ error: { code: 400, status: 'INVALID_ARGUMENT', message: 'bad combination' } }), '透明 + JPEG')
+    const good = imgNano3RejectChecks(400, JSON.stringify({ error: { code: 400, status: 'INVALID_ARGUMENT', message: 'The requested combination of parameters is invalid.' } }), '透明 + JPEG')
     assert.deepEqual(failed(good), [])
     const wrong = imgNano3RejectChecks(422, JSON.stringify({ error: { code: 422, status: 'FAILED_PRECONDITION' } }), '透明 + JPEG')
     assert.deepEqual(failed(wrong), ['透明 + JPEG', '错误体 code', '错误体 status', '错误体 message'])
@@ -116,6 +116,8 @@ describe('SVG 摘要与 Gemini 错误体', () => {
     assert.deepEqual(failed(proxied), [])
     const proxiedOfficial = imgNano3RejectChecks(400, JSON.stringify({ error: { code: 400, type: 'upstream_error', message: 'The requested combination of parameters is invalid.' } }), '透明 + JPEG')
     assert.deepEqual(failed(proxiedOfficial), [])
+    const regional = imgNano3RejectChecks(400, JSON.stringify({ error: { code: 400, status: 'INVALID_ARGUMENT', message: 'User location is not supported for the API use.' } }), '透明 + JPEG')
+    assert.ok(failed(regional).includes('错误体 status'))
   })
 
   it('只统计 <image> 实际引用的栅格层；注释里的 data URI 不算，31 层也完整进总数', () => {
@@ -434,6 +436,15 @@ describe('nano3 正向专项校验', () => {
     const explicitBody = { generationConfig: { imageConfig: { imageOutputOptions: { mimeType: 'image/png' } } } }
     const explicitPng = rec({ targets: upscaleBase, sentPreview: JSON.stringify(explicitBody) })
     assert.equal((imgNano3MigrationTargets(explicitPng) as any).formatReq, 'png')
+  })
+
+  it('显式 PNG/WebP 不被 opaque 默认 JPEG 覆盖', () => {
+    assert.equal((imgNano3Targets({ nano3Feature: 'opaque', imageSize: '2K', outputMime: 'image/webp' }, 'generateContent') as any).formatReq, 'webp')
+    const opaqueRec = rec({
+      targets: { nano3: true, nano3Endpoint: 'generateContent', nano3Feature: 'opaque', formatReq: 'jpeg' },
+      sentPreview: JSON.stringify({ generationConfig: { responseFormat: { image: { mimeType: 'IMAGE_PNG' } } } }),
+    })
+    assert.equal((imgNano3MigrationTargets(opaqueRec) as any).formatReq, 'png')
   })
 
 

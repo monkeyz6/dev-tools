@@ -1090,6 +1090,57 @@ async function imgResolvePlan(plan: ImgPlan, refs: ImgRef[]): Promise<ImgPlan> {
   return clone
 }
 
+/** 从解析后的真实 Nano 3 mask 请求测量 BASE_IMAGE / MASK 输入尺寸。文件地址读不出时返回 unknown，不能拿本地合成图替代。 */
+async function imgMeasureNano3MaskInputs(plan: ImgPlan): Promise<{ same: boolean | null; text: string }> {
+  if (plan.kind !== 'json') return { same: null, text: '非 JSON 请求，无法验证' }
+  const body: any = plan.body
+  const items: { role: string; mime?: string; data?: string; uri?: string }[] = []
+  if (Array.isArray(body?.input)) {
+    for (const item of body.input) {
+      const annotations = Array.isArray(item?.annotations) ? item.annotations : []
+      const annotation = annotations.find((x: any) => x?.reference_type || x?.referenceType)
+      const role = String(annotation?.reference_type || annotation?.referenceType || '').toLowerCase()
+      if (role) items.push({ role, mime: item?.mime_type || item?.mimeType, data: item?.data, uri: item?.uri })
+    }
+  } else if (Array.isArray(body?.contents)) {
+    for (const content of body.contents) {
+      for (const part of content?.parts || []) {
+        const meta = part?.imageMetadata || part?.image_metadata || {}
+        const role = String(meta.referenceType || meta.reference_type || '').toLowerCase()
+        const inline = part?.inline_data || part?.inlineData
+        const file = part?.file_data || part?.fileData
+        if (role) items.push({
+          role,
+          mime: inline?.mime_type || inline?.mimeType || file?.mime_type || file?.mimeType,
+          data: inline?.data,
+          uri: file?.file_uri || file?.fileUri || part?.uri,
+        })
+      }
+    }
+  }
+  const first = (role: string) => items.find(x => x.role === role)
+  const measure = async (item: { mime?: string; data?: string; uri?: string } | undefined) => {
+    if (!item) return { w: 0, h: 0 }
+    const data = typeof item.data === 'string' && item.data ? item.data : ''
+    if (data) {
+      const dataUri = data.startsWith('data:') ? data : `data:${item.mime || 'image/png'};base64,${data}`
+      return imgDecodeWithThumb(dataUri, 1)
+    }
+    const uri = typeof item.uri === 'string' ? item.uri : ''
+    if (/^data:image\//i.test(uri)) return imgDecodeWithThumb(uri, 1)
+    if (/^https?:\/\//i.test(uri)) return imgProbeImage(uri)
+    return { w: 0, h: 0 }
+  }
+  const baseItem = first('base_image')
+  const maskItem = first('mask')
+  if (!baseItem || !maskItem) return { same: null, text: 'BASE_IMAGE / MASK 标注不完整，无法采样' }
+  const [base, mask] = await Promise.all([measure(baseItem), measure(maskItem)])
+  const dim = (x: { w: number; h: number }) => x.w > 0 && x.h > 0 ? `${x.w}×${x.h}` : '无法读取'
+  const text = `${dim(base)} / ${dim(mask)}`
+  if (!(base.w > 0 && base.h > 0 && mask.w > 0 && mask.h > 0)) return { same: null, text }
+  return { same: base.w === mask.w && base.h === mask.h, text }
+}
+
 function imgSetResolutionTierTarget(targets: Record<string, any>, value: string | null | undefined) {
   const base = imgResolutionTierBase(value)
   if (!base) return
@@ -1169,7 +1220,7 @@ function imgDeriveTargets(type: ImgApiType, plan: ImgPlan, params?: ImgCaseParam
     if (plan.geminiEndpoint && params?.nano3) {
       Object.assign(t, imgNano3Targets(params, plan.geminiEndpoint))
       // 用户可直接编辑请求预览。upscale 省略 MIME 时才按 opaque 默认 JPEG；显式写 PNG/WebP 要以实际请求为准。
-      if (t.nano3Feature === 'upscale') {
+      if (t.nano3Feature === 'upscale' || t.nano3Feature === 'opaque') {
         const explicit = imgNano3UpscaleMimeFromBody(body, plan.geminiEndpoint)
         t.formatReq = explicit || 'jpeg'
       }
@@ -1446,6 +1497,11 @@ function imgPlanOutputs(plan: ImgPlan, params?: ImgCaseParams): number {
   return base
 }
 
+/** Nano 3 SVG 的内嵌 raster 数量响应前未知；0 只是占位，不能当成零费用承诺。 */
+function imgPlanOutputPriceUnknown(params?: ImgCaseParams): boolean {
+  return params?.nano3Feature === 'svgT2i' || params?.nano3Feature === 'svgI2i'
+}
+
 function imgRefCountFor(c: Pick<ImgCase, 'needRef' | 'synthRefs'>, uploaded: number): number {
   if (c.synthRefs) return c.synthRefs.count
   return c.needRef ? uploaded : 0
@@ -1547,6 +1603,13 @@ function imgNano3MaskRefs(): ImgRef[] {
     ctx.fillRect(0, 0, side, side)
     ctx.fillStyle = '#fff'
     ctx.beginPath(); ctx.arc(side * 0.32, side * 0.38, side * 0.18, 0, Math.PI * 2); ctx.fill()
+    const pixels = ctx.getImageData(0, 0, side, side)
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      const v = pixels.data[i] >= 128 ? 255 : 0
+      pixels.data[i] = pixels.data[i + 1] = pixels.data[i + 2] = v
+      pixels.data[i + 3] = 255
+    }
+    ctx.putImageData(pixels, 0, 0)
   }, 512, 'image/png')
   return [
     { dataUri: base, name: 'nano3-base.png' },
@@ -1580,7 +1643,7 @@ function imgBuildCases(t: ImgApiType, model = '', endpoint: ImgGeminiEndpoint = 
   return defs.map((c, i) => ({
     id: 'c' + i, name: c.name, desc: c.desc, params: JSON.parse(JSON.stringify(c.params)),
     needRef: !!c.needRef, synthRefs: c.synthRefs ? { ...c.synthRefs } : null, expect: c.expect, prompt: c.prompt || null,
-    selected: c.defaultSelected !== false, defaultSelected: c.defaultSelected !== false, expanded: false, status: 'idle' as const,
+    selected: (c as { defaultSelected?: boolean }).defaultSelected !== false, defaultSelected: (c as { defaultSelected?: boolean }).defaultSelected !== false, expanded: false, status: 'idle' as const,
     editedPreview: null, plan: null, result: null,
   }))
 }
@@ -2575,12 +2638,12 @@ function ImgApiTestTool() {
       ...(opts.concurrency && opts.concurrency > 1 ? { concurrency: opts.concurrency } : {}),
     }
     try {
-      if (c.params.maskEdit && refs.length >= 2) {
-        const [baseDim, maskDim] = await Promise.all(refs.slice(0, 2).map(r => imgDecodeWithThumb(r.dataUri || null, 1)))
-        rec.targets.maskInputSameSize = baseDim.w > 0 && baseDim.w === maskDim.w && baseDim.h === maskDim.h
-        rec.targets.maskInputSizeText = `${baseDim.w}×${baseDim.h} / ${maskDim.w}×${maskDim.h}`
-      }
       const resolved = await imgResolvePlan(plan, refs)
+      if (c.params.maskEdit) {
+        const measured = await imgMeasureNano3MaskInputs(resolved)
+        rec.targets.maskInputSameSize = measured.same
+        rec.targets.maskInputSizeText = measured.text
+      }
       rec.sentPreview = imgMakeSentPreview(resolved)
       // 多轮用例：先发第一轮拿 interaction id，再把它填进第二轮的 previous_interaction_id
       let prevId: string | null = null
@@ -2875,11 +2938,17 @@ function ImgApiTestTool() {
   const passCount = cases.filter(c => c.status === 'pass').length
   const failCount = cases.filter(c => c.status === 'fail' || c.status === 'error').length
 
-  let costUsd = 0, costN = 0
+  let costUsd = 0, costN = 0, costUnknownOutputs = 0
   for (const c of selCases) {
     const plan = planOf(c)
     const p = imgLookupPrice(model.trim() || IMG_PLACEHOLDER_MODEL[apiType], apiType, bodyOf(plan), prices)
-    if (p) { const n = imgPlanOutputs(plan, c.params); costUsd += p.usd * n + p.inputUsd * imgRefCountFor(c, refImages.length); costN++ }
+    if (p) {
+      const n = imgPlanOutputs(plan, c.params)
+      const inputCost = p.inputUsd * imgRefCountFor(c, refImages.length)
+      costUsd += p.usd * n + inputCost
+      if (imgPlanOutputPriceUnknown(c.params)) costUnknownOutputs++
+      else costN++
+    }
   }
 
   const statusBadge = (c: ImgCase) => {
@@ -2892,14 +2961,14 @@ function ImgApiTestTool() {
     return <Badge>待运行</Badge>
   }
 
-  const priceTag = (p: { usd: number; tier: string; note: string; inputUsd?: number }, mult: number, refCount = 0) => {
+  const priceTag = (p: { usd: number; tier: string; note: string; inputUsd?: number }, mult: number, refCount = 0, outputUnknown = false) => {
     const n = mult
     const inUsd = (p.inputUsd || 0) * refCount
     const total = p.usd * n + inUsd
     return (
-      <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono whitespace-nowrap" title={`档位 ${p.tier}${p.note ? ' · ' + p.note : ''}${n > 1 ? ' · ×' + n + '张' : ''}${inUsd ? ' · 含 ' + refCount + ' 张输入图' : ''}`}
+      <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono whitespace-nowrap" title={outputUnknown ? `档位 ${p.tier} · SVG 内嵌 raster 数量响应前未知，preview 免费；跑完按实际 raster token 修正${inUsd ? ' · 输入图费用已计入批量已知金额' : ''}` : `档位 ${p.tier}${p.note ? ' · ' + p.note : ''}${n > 1 ? ' · ×' + n + '张' : ''}${inUsd ? ' · 含 ' + refCount + ' 张输入图' : ''}`}
         style={{ background: 'var(--warnBg)', color: 'var(--warn)', border: '1px solid color-mix(in srgb, var(--warn) 35%, transparent)' }}>
-        ${total.toFixed(3)} / ¥{(total * rate).toFixed(3)}{n > 1 ? ` (${n}张)` : ''}
+        {outputUnknown ? `输出跑完计${inUsd ? ` + 输入$${inUsd.toFixed(3)}` : ''}` : `$${total.toFixed(3)} / ¥{(total * rate).toFixed(3)}${n > 1 ? ` (${n}张)` : ''}`}
       </span>
     )
   }
@@ -3051,7 +3120,7 @@ function ImgApiTestTool() {
               <span>{c.name}</span>
               {c.needRef && <Badge>参考图</Badge>}
               {c.expect === 'unsupported' && <Badge color="warn">预期不支持</Badge>}
-              {!hidePrices && price && priceTag(price, nMult, imgRefCountFor(c, refImages.length))}
+              {!hidePrices && price && priceTag(price, nMult, imgRefCountFor(c, refImages.length), imgPlanOutputPriceUnknown(c.params))}
               {!hidePrices && apiType === 'minimax' && (
                 <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono whitespace-nowrap" title="官方按 token 计费。跑完用响应里的 usage 拆分计算，不使用每张例价。"
                   style={{ background: 'var(--s1)', color: 'var(--t2)', border: '1px solid var(--border)' }}>跑完按 usage 计</span>
@@ -3307,7 +3376,7 @@ function ImgApiTestTool() {
           </div>
           <span className="text-xs whitespace-nowrap" style={{ color: 'var(--t2)' }}>
             已选 <b style={{ color: 'var(--text)' }}>{selCases.length}</b> / 已完成 <b style={{ color: 'var(--text)' }}>{doneCount}</b> · 通过 <b style={{ color: 'var(--ok)' }}>{passCount}</b> · 未通过 <b style={{ color: failCount ? 'var(--err)' : 'var(--t2)' }}>{failCount}</b>
-            {!hidePrices && costN > 0 && <span> · 预估 <b style={{ color: 'var(--warn)' }}>${costUsd.toFixed(3)} / ¥{(costUsd * rate).toFixed(2)}</b>{costN < selCases.length ? `（${costN}/${selCases.length} 项有价格）` : ''}</span>}
+            {!hidePrices && (costN > 0 || costUnknownOutputs > 0) && <span> · 预估 <b style={{ color: 'var(--warn)' }}>${costUsd.toFixed(3)} / ¥{(costUsd * rate).toFixed(2)}</b>{costUnknownOutputs ? `（已知金额；${costUnknownOutputs} 项输出跑完计）` : costN < selCases.length ? `（${costN}/${selCases.length} 项有价格）` : ''}</span>}
           </span>
         </div>
         <div className="flex flex-col">
