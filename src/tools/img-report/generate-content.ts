@@ -63,7 +63,7 @@ function imageTokenCount(detail: unknown): number | null {
 }
 
 /**
- * usageMetadata.candidatesTokensDetails 里 IMAGE 的 tokenCount。
+ * usageMetadata.candidatesTokensDetails 里所有 IMAGE 明细的 tokenCount 求和。
  * 不回落到 candidatesTokenCount：那个数含文本。没有 IMAGE 明细则为 null。
  */
 export function imgGenerateContentImageTokens(json: unknown): number | null {
@@ -71,11 +71,41 @@ export function imgGenerateContentImageTokens(json: unknown): number | null {
   if (!usage) return null
   const details = usage.candidatesTokensDetails ?? usage.candidates_tokens_details
   if (!Array.isArray(details)) return null
+  let total = 0
+  let found = false
   for (const detail of details) {
     const count = imageTokenCount(detail)
-    if (count != null) return count
+    if (count != null) { total += count; found = true }
   }
-  return null
+  return found ? total : null
+}
+
+/** usageMetadata.promptTokensDetails 里所有 IMAGE 输入明细求和。没有 IMAGE 输入明细为 null。 */
+export function imgGenerateContentInputImageTokens(json: unknown): number | null {
+  const usage = asRecord(asRecord(json)?.usageMetadata ?? asRecord(json)?.usage_metadata)
+  if (!usage) return null
+  const details = usage.promptTokensDetails ?? usage.prompt_tokens_details
+  if (!Array.isArray(details)) return null
+  let total = 0
+  let found = false
+  for (const detail of details) {
+    const count = imageTokenCount(detail)
+    if (count != null) { total += count; found = true }
+  }
+  return found ? total : null
+}
+
+/** 响应里是否出现 usageMetadata / usage_metadata 对象。 */
+export function imgGenerateContentHasUsage(json: unknown): boolean {
+  const usage = asRecord(asRecord(json)?.usageMetadata ?? asRecord(json)?.usage_metadata)
+  return !!usage && Object.keys(usage).length > 0
+}
+
+/** generateContent 的模型回显。camelCase / snake_case 都认；没有则为 null。 */
+export function imgGenerateContentModel(json: unknown): string | null {
+  const root = asRecord(json)
+  const value = root?.modelVersion ?? root?.model_version
+  return typeof value === 'string' && value.trim() ? value.trim() : null
 }
 
 

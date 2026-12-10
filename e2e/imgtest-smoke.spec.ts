@@ -276,7 +276,7 @@ test('旧历史记录加载后自动迁移并重新判定', async ({ page }) => 
   await expect(page.getByText('✓ 通过 7/7')).toBeVisible()
   await expect(page.getByText('2K 档 16:9 ×2')).toBeVisible()
   await expect.poll(() => readHistoryStore(page, 'imgtest').then(list => list[0])).toMatchObject({
-    validationVersion: 3,
+    validationVersion: 4,
     targets: { resolutionTierBaseReq: 2048, resolutionTierLabelReq: '2K' },
   })
   // 迁移成功后旧版 localStorage key 应被清空

@@ -55,9 +55,11 @@ describe('Nano 3 能力矩阵归类', () => {
         { name: 'image-only input', target: '只含图片', actual: 'ok', pass: true },
         { name: 'Output resolution', target: '2048×2048', actual: '2048×2048', pass: true },
         { name: 'SVG 结构', target: '<svg> + <text> + <g>', actual: 'ok', pass: true },
+        { name: '参考图数量', target: '请求含 14 张且被接受', actual: '14 张', pass: true },
+        { name: '参考图输入 token', target: '14×1120=15680', actual: '15680', pass: true },
       ],
     } as ImgRecord
     const keys = imgBuildReportSummary([rec]).capabilities.map(x => x.key)
-    for (const key of ['alpha', 'mask', 'dense', 'upscale', 'svg']) assert.ok(keys.includes(key), `${key} 缺失`)
+    for (const key of ['alpha', 'mask', 'dense', 'upscale', 'svg', 'refs']) assert.ok(keys.includes(key), `${key} 缺失`)
   })
 })

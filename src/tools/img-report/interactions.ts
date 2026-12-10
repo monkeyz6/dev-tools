@@ -49,10 +49,11 @@ export function imgParseInteraction(json: any): { images: ImgInteractionImage[];
   if (!json || (!Array.isArray(json.steps) && !Array.isArray(json.outputs))) return null
   const images: ImgInteractionImage[] = []
   let thoughtSteps = 0
+  let thoughtImages = 0
   let searchSteps = 0
   const pushBlock = (block: any) => {
     if (!block || block.type !== 'image') return
-    if (block.thought === true) { thoughtSteps++; return }
+    if (block.thought === true) { thoughtSteps++; thoughtImages++; return }
     const mime = typeof block.mime_type === 'string' && block.mime_type ? block.mime_type : 'image/png'
     const data = typeof block.data === 'string' ? block.data : ''
     const uri = typeof block.uri === 'string' ? block.uri : ''
@@ -65,7 +66,13 @@ export function imgParseInteraction(json: any): { images: ImgInteractionImage[];
   }
   if (Array.isArray(json.steps)) {
     for (const step of json.steps) {
-      if (step?.type === 'thought') thoughtSteps++
+      if (step?.type === 'thought') {
+        thoughtSteps++
+        // thought step 本身不是图片证据；只有 summary 里明确返回 image content 时，IMAGE usage 才允许放宽。
+        const summary = step.summary
+        const blocks = Array.isArray(summary) ? summary : summary ? [summary] : []
+        thoughtImages += blocks.filter((block: any) => block?.type === 'image').length
+      }
       else if (step?.type === 'google_search_call') searchSteps++
       else if (step?.type === 'model_output') {
         const content = step.content
@@ -77,12 +84,19 @@ export function imgParseInteraction(json: any): { images: ImgInteractionImage[];
   if (!images.length && Array.isArray(json.outputs)) json.outputs.forEach(pushBlock)
   if (!images.length && Array.isArray(json.candidates)) return null
 
-  let imageTokens: number | null = null
-  const byModality = json.usage?.output_tokens_by_modality
-  if (Array.isArray(byModality)) {
-    const hit = byModality.find((x: any) => String(x?.modality || '').toLowerCase() === 'image')
-    if (hit && typeof hit.tokens === 'number') imageTokens = hit.tokens
+  const sumImageTokens = (list: unknown): number | null => {
+    if (!Array.isArray(list)) return null
+    let total = 0
+    let found = false
+    for (const item of list) {
+      if (String(item?.modality || '').toLowerCase() !== 'image' || typeof item?.tokens !== 'number') continue
+      total += item.tokens
+      found = true
+    }
+    return found ? total : null
   }
+  const imageTokens = sumImageTokens(json.usage?.output_tokens_by_modality)
+  const inputImageTokens = sumImageTokens(json.usage?.input_tokens_by_modality)
   return {
     images,
     meta: {
@@ -90,7 +104,10 @@ export function imgParseInteraction(json: any): { images: ImgInteractionImage[];
       status: typeof json.status === 'string' ? json.status : null,
       model: typeof json.model === 'string' ? json.model : null,
       imageTokens,
+      inputImageTokens,
+      usageSeen: !!(json.usage && typeof json.usage === 'object' && !Array.isArray(json.usage) && Object.keys(json.usage).length),
       thoughtSteps,
+      thoughtImages,
       searchSteps,
     },
   }

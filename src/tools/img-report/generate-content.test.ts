@@ -4,6 +4,7 @@ import {
   imgGenerateContentExtraChecks,
   imgGenerateContentGrounded,
   imgGenerateContentImageTokens,
+  imgGenerateContentInputImageTokens,
   imgIsThoughtPart,
   imgParseGenerateContentSse,
 } from './generate-content.ts'
@@ -53,6 +54,18 @@ describe('imgGenerateContentImageTokens', () => {
     assert.equal(imgGenerateContentImageTokens({ usageMetadata: { candidatesTokenCount: 1120 } }), null)
     assert.equal(imgGenerateContentImageTokens({ usageMetadata: { candidatesTokensDetails: [{ modality: 'TEXT', tokenCount: 4 }] } }), null)
     assert.equal(imgGenerateContentImageTokens({}), null)
+  })
+})
+
+describe('imgGenerateContentInputImageTokens', () => {
+  it('promptTokensDetails 里所有 IMAGE 输入明细求和，文本不计入', () => {
+    assert.equal(imgGenerateContentInputImageTokens({
+      usageMetadata: { promptTokensDetails: [{ modality: 'TEXT', tokenCount: 17 }, { modality: 'IMAGE', tokenCount: 1120 }, { modality: 'image', tokenCount: 14560 }] },
+    }), 15680)
+    assert.equal(imgGenerateContentInputImageTokens({
+      usage_metadata: { prompt_tokens_details: [{ modality: 'image', token_count: 2240 }] },
+    }), 2240)
+    assert.equal(imgGenerateContentInputImageTokens({ usageMetadata: { promptTokensDetails: [{ modality: 'TEXT', tokenCount: 17 }] } }), null)
   })
 })
 

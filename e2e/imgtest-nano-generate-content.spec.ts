@@ -206,7 +206,7 @@ test('Nano Banana 2.1 可在 Interactions 与 generateContent 之间切换', asy
 
 // ---------- Nano Banana 3（generateContent）----------
 const NANO3 = 'gemini-nano-banana-3'
-const NANO3_CASE_COUNT = 20
+const NANO3_CASE_COUNT = 19
 
 async function nano3Image(page: Page, mime: string, w: number, h: number, alpha = false) {
   return page.evaluate(({ mime, w, h, alpha }) => {
@@ -233,6 +233,7 @@ function gcDims(tier: string | undefined, ratio: string | undefined): [number, n
   return [Math.round(eq * Math.sqrt(rw / rh)), Math.round(eq / Math.sqrt(rw / rh))]
 }
 
+
 async function mockNano3GenerateContent(page: Page) {
   const seen: { url: string; body: any }[] = []
   const err = { error: { code: 400, status: 'INVALID_ARGUMENT', message: 'The requested combination of parameters is invalid.' } }
@@ -243,7 +244,7 @@ async function mockNano3GenerateContent(page: Page) {
     const hasText = partsIn.some((p: any) => typeof p.text === 'string')
     const task = ic.task || ''
     const mask = imgs.find((p: any) => p.imageMetadata?.referenceType === 'MASK')
-    const bad = (ic.background === 'TRANSPARENT' && body.generationConfig?.responseFormat?.image?.mimeType === 'IMAGE_JPEG')
+    const bad = (ic.background === 'TRANSPARENT' && body.generationConfig?.imageConfig?.imageOutputOptions?.mimeType === 'image/jpeg')
       || (task === 'UPSCALE' && (hasText || ic.aspectRatio))
       || (task === 'UPSCALE' && ic.imageSize === '8K')
       || (mask && mask.inline_data?.mime_type !== 'image/png')
@@ -256,15 +257,18 @@ async function mockNano3GenerateContent(page: Page) {
     let count = 1
     let usageTier = ic.imageSize || '1K'
     if (task === 'UPSCALE') { dims = [2048, 2048]; usageTier = '2K' }
-    if (task === 'SVG_LAYERING') {
+    if (task === 'UPSCALE') {
+      parts.push({ inlineData: { mimeType: 'image/jpeg', data: await nano3Image(page, 'image/jpeg', dims[0], dims[1]) } })
+    } else if (task === 'SVG_LAYERING') {
       dims = gcDims('2K', ic.aspectRatio)
-      const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><g><text>PARIS</text><rect width="4" height="4"/></g></svg>').toString('base64')
+      const layerPng = await nano3Image(page, 'image/png', 1752, 2336)
+      const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dims[0]} ${dims[1]}"><g><text>PARIS</text><image href="data:image/png;base64,${layerPng}"/><image href="data:image/png;base64,${layerPng}"/></g></svg>`).toString('base64')
       parts.push({ inlineData: { mimeType: 'image/svg+xml', data: svg } })
       parts.push({ inlineData: { mimeType: 'image/png', data: await nano3Image(page, 'image/png', dims[0], dims[1]) } })
     } else if (/Decompose this image into 4/.test(String(partsIn.find((p: any) => p.text)?.text || ''))) {
       count = 4
       dims = gcDims('2K', '1:1')
-      parts.push({ inlineData: { mimeType: 'image/png', data: await nano3Image(page, 'image/png', dims[0], dims[1]) } })
+      parts.push({ inlineData: { mimeType: 'image/jpeg', data: await nano3Image(page, 'image/jpeg', dims[0], dims[1]) } })
       for (let i = 0; i < 3; i++) parts.push({ inlineData: { mimeType: 'image/png', data: await nano3Image(page, 'image/png', dims[0], dims[1], true) } })
     } else if (imgs.some((p: any) => p.imageMetadata)) {
       parts.push({ inlineData: { mimeType: 'image/png', data: await nano3Image(page, 'image/png', dims[0], dims[1]) } })
@@ -279,11 +283,23 @@ async function mockNano3GenerateContent(page: Page) {
       parts.push({ inlineData: { mimeType: mime, data: await nano3Image(page, mime, dims[0], dims[1]) } })
     }
     const tokens: Record<string, number> = { '1K': 1120, '2K': 1680, '4K': 3780, '8K': 11340 }
-    const candidate: any = { content: { parts: [{ thought: true, inlineData: { mimeType: 'image/png', data: await nano3Image(page, 'image/png', 8, 8) } }, ...parts] } }
+    const imageTokenCount = task === 'SVG_LAYERING' ? 3360 : (tokens[usageTier] || 1120) * count
+    const thinkingLevel = String(body.generationConfig?.thinkingConfig?.thinkingLevel || '').toUpperCase()
+    const thoughtParts = ['MEDIUM', 'HIGH'].includes(thinkingLevel)
+      ? [{ thought: true, inlineData: { mimeType: 'image/png', data: await nano3Image(page, 'image/png', 8, 8) } }]
+      : []
+    const candidate: any = { content: { parts: [...thoughtParts, ...parts] } }
     if (Array.isArray(body.tools)) candidate.groundingMetadata = { webSearchQueries: ['butterfly'], groundingChunks: [{ web: { uri: 'https://example.com/butterfly' } }] }
     return {
       candidates: [candidate],
-      usageMetadata: { candidatesTokensDetails: [{ modality: 'IMAGE', tokenCount: (tokens[usageTier] || 1120) * count }] },
+      modelVersion: NANO3,
+      usageMetadata: {
+        ...(imgs.length ? {
+          promptTokenCount: 17 + imgs.length * 1120,
+          promptTokensDetails: [{ modality: 'TEXT', tokenCount: 17 }, { modality: 'IMAGE', tokenCount: imgs.length * 1120 }],
+        } : {}),
+        candidatesTokensDetails: [{ modality: 'IMAGE', tokenCount: imageTokenCount }],
+      },
     }
   }
   await page.route('**/v1beta/models/**:streamGenerateContent*', async route => {
@@ -291,7 +307,7 @@ async function mockNano3GenerateContent(page: Page) {
     seen.push({ url: route.request().url(), body })
     const res = await fulfillJson(route, body)
     if (res) {
-      const frame = JSON.stringify({ candidates: res.candidates })
+      const frame = JSON.stringify({ candidates: res.candidates, modelVersion: res.modelVersion })
       // 快照式网关会反复回放同一 candidates；客户端必须按 inline data 去重，不能把一张图计成多张。
       const sse = `data: ${frame}\n\ndata: ${frame}\n\ndata: ${JSON.stringify({ usageMetadata: res.usageMetadata })}\n\ndata: [DONE]\n\n`
       await route.fulfill({ status: 200, contentType: 'text/event-stream', headers: CORS, body: sse })
@@ -324,11 +340,14 @@ test('Nano Banana 3 generateContent：v1beta、任务字段、SSE 与结构化�
 
   await page.getByRole('button', { name: '▶ 运行选中' }).click()
   await expect(page.getByText('批量测试结束')).toBeVisible({ timeout: 180_000 })
-  await expect(page.getByText('通过 14 · 未通过 0')).toBeVisible()
+  await expect(page.getByText('通过 13 · 未通过 0')).toBeVisible()
 
   const bodies = seen.map(x => x.body)
   expect(seen.every(x => x.url.includes('/v1beta/models/'))).toBe(true)
   expect(seen.some(x => x.url.includes(':streamGenerateContent?alt=sse'))).toBe(true)
+  const transparentJpeg = bodies.find(b => b.generationConfig?.imageConfig?.background === 'TRANSPARENT' && b.generationConfig?.imageConfig?.imageOutputOptions?.mimeType === 'image/jpeg')
+  expect(transparentJpeg).toBeTruthy()
+  expect(transparentJpeg.generationConfig.responseFormat).toBeUndefined()
   const mask = bodies.find(b => (b.contents?.[0]?.parts || []).some((p: any) => p.imageMetadata?.referenceType === 'MASK' && p.inline_data?.mime_type === 'image/png'))
   expect(mask.contents[0].parts.filter((p: any) => p.inline_data)).toHaveLength(2)
   const refs14 = bodies.find(b => (b.contents?.[0]?.parts || []).filter((p: any) => p.inline_data).length === 14)

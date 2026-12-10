@@ -51,12 +51,28 @@ export interface ImgC2paResult {
   note: string | null
 }
 
+export interface ImgSvgRasterLayerSummary {
+  w: number
+  h: number
+  format: string
+  /** 按像素量折算的 Nano 3 输出档 token；读不出尺寸为 null */
+  tokens: number | null
+}
+
 export interface ImgSvgSummary {
   bytes: number
   root: boolean
   textCount: number
   groupCount: number
   selfContained: boolean
+  /** 根元素 width/height 或 viewBox 推导出的矢量画布尺寸。 */
+  viewportW?: number
+  viewportH?: number
+  /** SVG 里 base64 内嵌的栅格层。旧记录没有这些字段。 */
+  rasterCount?: number
+  rasterLayers?: ImgSvgRasterLayerSummary[]
+  /** 已读出尺寸的栅格层按档位求和；只要有一层读不出尺寸就为 null */
+  rasterTokens?: number | null
 }
 
 export interface ImgRecImage {
@@ -87,8 +103,16 @@ export interface ImgGenerateContentMeta {
   grounded: boolean
   /** 响应确实按 SSE 帧聚合而来。普通 JSON 没有该字段。 */
   streamed?: boolean
-  /** 非成图的 thought 图片/步骤证据；只用于放宽 token 对账。 */
+  /** 非成图的 thought 图片/步骤证据。 */
   thoughtSteps?: number
+  /** 明确返回过的思考图片数；只有它能放宽 IMAGE token 对账。 */
+  thoughtImages?: number
+  /** modelVersion / model_version。网关删掉该字段时为 null。 */
+  model?: string | null
+  /** promptTokensDetails 里所有 IMAGE 输入明细求和；没有 IMAGE 输入明细为 null。旧记录没有该字段。 */
+  inputImageTokens?: number | null
+  /** 是否看到 usageMetadata；用于区分「纯矢量无 IMAGE 明细」与「usage 整个丢失」。旧记录没有。 */
+  usageSeen?: boolean
 }
 
 /** Interactions 响应里与「是否与官方一致」有关的字段 */
@@ -98,8 +122,14 @@ export interface ImgInteractionMeta {
   model: string | null
   /** usage.output_tokens_by_modality 里 image 模态的 tokens；缺失为 null */
   imageTokens: number | null
+  /** input_tokens_by_modality 里所有 image 输入明细求和；没有 image 输入明细为 null。旧记录没有该字段。 */
+  inputImageTokens?: number | null
+  /** 是否看到 usage 对象；用于区分「无 IMAGE 明细」与「usage 整个丢失」。旧记录没有。 */
+  usageSeen?: boolean
   /** thought 步骤数 + 带 thought 标记的图片块数 */
   thoughtSteps: number
+  /** 明确返回过的思考图片数；只有它能放宽 IMAGE token 对账。旧记录没有。 */
+  thoughtImages?: number
   searchSteps: number
   /** 多轮编辑：第一轮返回的 interaction id */
   prevId?: string | null
@@ -197,7 +227,7 @@ export interface ImgRecord {
   targets: Record<string, any>
   useRef: boolean
   refThumbs: (string | null)[]
-  price: { usd: number; cny: number; tier: string; note: string; count: number; inputUsd?: number; inputCny?: number; inputCount?: number } | null
+  price: { usd: number; cny: number; tier: string; note: string; count: number; inputUsd?: number; inputCny?: number; inputCount?: number; outputUsd?: number; outputCny?: number } | null
   status: number
   respHeaders: Record<string, string>
   reqId: string

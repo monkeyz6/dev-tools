@@ -346,7 +346,7 @@ test('Request ID：成功响应正文里碰巧出现 request id 不当成网关 
 
 // ---------- Nano Banana 3（Interactions）----------
 const NANO3 = 'gemini-nano-banana-3'
-const NANO3_CASE_COUNT = 20
+const NANO3_CASE_COUNT = 19
 
 async function alphaImageBase64(page: Page, w: number, h: number, opaque: boolean) {
   return page.evaluate(({ w, h, opaque }) => {
@@ -372,6 +372,7 @@ function nano3Size(tier: string | undefined, ratio: string | undefined): [number
   const eq = base * 0.92
   return [Math.round(eq * Math.sqrt(rw / rh)), Math.round(eq / Math.sqrt(rw / rh))]
 }
+
 
 async function mockNano3Interactions(page: Page) {
   const seen: { body: any; headers: Record<string, string> }[] = []
@@ -419,15 +420,18 @@ async function mockNano3Interactions(page: Page) {
     let usageTier = tier in TIER_TOKENS ? tier : '1K'
     let count = 1
     if (task === 'upscale') { dims = [2048, 2048]; usageTier = '2K' }
-    if (task === 'svg_layering') {
+    if (task === 'upscale') {
+      contents.push({ type: 'image', mime_type: 'image/jpeg', data: await jpegFor(dims[0], dims[1]) })
+    } else if (task === 'svg_layering') {
       dims = nano3Size('2K', rf.aspect_ratio)
-      const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><g><text x="4" y="20">PARIS</text><rect width="20" height="20"/></g></svg>').toString('base64')
+      const layerPng = await opaquePng(1752, 2336)
+      const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dims[0]} ${dims[1]}"><g><text x="4" y="20">PARIS</text><image href="data:image/png;base64,${layerPng}"/><image href="data:image/png;base64,${layerPng}"/></g></svg>`).toString('base64')
       contents.push({ type: 'image', mime_type: 'image/svg+xml', data: svg })
       contents.push({ type: 'image', mime_type: 'image/png', data: await opaquePng(dims[0], dims[1]) })
     } else if (body.input !== undefined && typeof body.input !== 'string' && imgs.length === 1 && /Decompose this image into 4/.test(String(input.find((x: any) => x?.type === 'text')?.text || ''))) {
       count = 4
       dims = nano3Size('2K', '1:1')
-      contents.push({ type: 'image', mime_type: 'image/png', data: await opaquePng(dims[0], dims[1]) })
+      contents.push({ type: 'image', mime_type: 'image/jpeg', data: await jpegFor(dims[0], dims[1]) })
       for (let i = 0; i < 3; i++) contents.push({ type: 'image', mime_type: 'image/png', data: await alphaPng(dims[0], dims[1]) })
     } else if (imgs.some((x: any) => x?.annotations)) {
       contents.push({ type: 'image', mime_type: 'image/png', data: await opaquePng(dims[0], dims[1]) })
@@ -447,7 +451,10 @@ async function mockNano3Interactions(page: Page) {
     const id = body.previous_interaction_id ? 'int-n3-second' : `int-n3-${seen.length}`
     const res: any = {
       id, status: 'completed', model: body.model, steps,
-      usage: { output_tokens_by_modality: [{ modality: 'image', tokens: (TIER_TOKENS[usageTier] || 1120) * count }] },
+      usage: {
+        ...(imgs.length ? { input_tokens_by_modality: [{ modality: 'image', tokens: imgs.length * 1120 }] } : {}),
+        output_tokens_by_modality: [{ modality: 'image', tokens: task === 'svg_layering' ? 3360 : (TIER_TOKENS[usageTier] || 1120) * count }],
+      },
     }
     await route.fulfill({ status: 200, contentType: 'application/json', headers: CORS, body: JSON.stringify(res) })
   })
@@ -471,7 +478,7 @@ test('Nano Banana 3 Interactions：专属用例、默认勾选与官方请求/�
 
   await page.getByRole('button', { name: '▶ 运行选中' }).click()
   await expect(page.getByText('批量测试结束')).toBeVisible({ timeout: 180_000 })
-  await expect(page.getByText('通过 14 · 未通过 0')).toBeVisible()
+  await expect(page.getByText('通过 13 · 未通过 0')).toBeVisible()
 
   const bodies = seen.map(x => x.body)
   expect(seen.every(x => x.headers['api-revision'] !== undefined || !(x.body.generation_config || x.body.response_format?.background || x.body.response_format?.image_size === '8K'))).toBe(true)

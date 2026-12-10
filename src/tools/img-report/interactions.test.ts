@@ -25,7 +25,15 @@ describe('imgParseInteraction', () => {
     })
     assert.equal(r?.images.length, 1)
     assert.equal(r?.images[0].carrier, 'inline')
-    assert.deepEqual(r?.meta, { id: 'i1', status: 'completed', model: 'gemini-nano-banana-2.1', imageTokens: 1120, thoughtSteps: 2, searchSteps: 1 })
+    assert.deepEqual(r?.meta, { id: 'i1', status: 'completed', model: 'gemini-nano-banana-2.1', imageTokens: 1120, inputImageTokens: null, usageSeen: true, thoughtSteps: 2, thoughtImages: 1, searchSteps: 1 })
+  })
+
+  it('thought 文本不放宽 IMAGE 对账；summary 里明确返回图片才计 thoughtImages', () => {
+    const textThought = imgParseInteraction({ steps: [{ type: 'thought', summary: [{ type: 'text', text: ' reasoning ' }] }, { type: 'model_output', content: [png()] }] })
+    assert.equal(textThought?.meta.thoughtSteps, 1)
+    assert.equal(textThought?.meta.thoughtImages, 0)
+    const imageThought = imgParseInteraction({ steps: [{ type: 'thought', summary: [{ type: 'image', mime_type: 'image/png', data: 'AAAA' }] }, { type: 'model_output', content: [png()] }] })
+    assert.equal(imageThought?.meta.thoughtImages, 1)
   })
 
   it('只给 uri 的成图也收进来，载体按 url 判；没有 steps / outputs 或带 candidates 无图时返回 null', () => {
@@ -36,10 +44,27 @@ describe('imgParseInteraction', () => {
     assert.equal(imgParseInteraction({ steps: [], candidates: [{}] }), null)
   })
 
+  it('多个 IMAGE usage 明细会求和，而不是只取第一段', () => {
+    const r = imgParseInteraction({
+      usage: { output_tokens_by_modality: [{ modality: 'IMAGE', tokens: 1680 }, { modality: 'image', tokens: 1680 }, { modality: 'text', tokens: 9 }] },
+      outputs: [png()],
+    })
+    assert.equal(r?.meta.imageTokens, 3360)
+  })
+
+  it('多个 input IMAGE 明细也求和，refs 对账能识别参考图是否到齐', () => {
+    const r = imgParseInteraction({
+      usage: { input_tokens_by_modality: [{ modality: 'IMAGE', tokens: 1120 }, { modality: 'image', tokens: 14560 }, { modality: 'text', tokens: 9 }] },
+      outputs: [png()],
+    })
+    assert.equal(r?.meta.inputImageTokens, 15680)
+  })
+
   it('缺 usage 时 imageTokens 为 null，旧版 outputs[] 兼容', () => {
     const r = imgParseInteraction({ outputs: [png()] })
     assert.equal(r?.images.length, 1)
     assert.equal(r?.meta.imageTokens, null)
+    assert.equal(r?.meta.usageSeen, false)
   })
 })
 

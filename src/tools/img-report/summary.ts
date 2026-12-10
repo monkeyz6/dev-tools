@@ -45,11 +45,11 @@ export function imgClassify(r: ImgRecord): 'pass' | 'fail' | 'error' {
 }
 
 /** 校验项 → 能力。多图记录里校验项名带「图N 」前缀，先剥掉再归类 */
-const IMG_CAPABILITY_ORDER = ['request', 'size', 'tier', 'ratio', 'n', 'quality', 'complexity', 'outputFormat', 'gifFrames', 'background', 'alpha', 'mask', 'dense', 'svg', 'upscale', 'responseFormat', 'echo', 'usage', 'structure', 'tokens', 'fingerprint', 'search', 'multiTurn', 'layers', 'sequential', 'stream', 'errorBody'] as const
+const IMG_CAPABILITY_ORDER = ['request', 'size', 'tier', 'ratio', 'n', 'quality', 'complexity', 'outputFormat', 'gifFrames', 'background', 'alpha', 'mask', 'dense', 'svg', 'upscale', 'responseFormat', 'echo', 'usage', 'structure', 'tokens', 'refs', 'fingerprint', 'search', 'multiTurn', 'layers', 'sequential', 'stream', 'errorBody'] as const
 const IMG_CAPABILITY_LABEL: Record<string, string> = {
   request: '接口连通',
   size: '精确像素尺寸',
-  tier: '分辨率档位（1k / 2k / 4k）',
+  tier: '分辨率档位（1K / 2K / 4K / 8K）',
   ratio: '宽高比 aspect_ratio',
   n: '多图 n 参数',
   quality: 'quality 档位',
@@ -67,6 +67,7 @@ const IMG_CAPABILITY_LABEL: Record<string, string> = {
   responseFormat: '返回载体',
   structure: '响应结构与模型回显',
   tokens: '用量 token 对账',
+  refs: '参考图输入与 token',
   fingerprint: '模型指纹（2.1 / 3.1 Flash Image）',
   search: '联网搜索 google_search',
   multiTurn: '多轮编辑 previous_interaction_id',
@@ -104,6 +105,7 @@ function imgCapabilityKey(rawName: string): string | null {
   if (name === 'response_format' || name === '返回载体') return 'responseFormat'
   if (name === '响应结构' || name.startsWith('模型回显')) return 'structure'
   if (name === '图片输出 token') return 'tokens'
+  if (name === '参考图数量' || name === '参考图输入 token') return 'refs'
   if (name === '模型指纹') return 'fingerprint'
   if (name === '联网搜索') return 'search'
   if (name === '多轮编辑') return 'multiTurn'
@@ -112,6 +114,7 @@ function imgCapabilityKey(rawName: string): string | null {
   if (name.startsWith('抠图输出') || name.startsWith('分割输出')) return 'dense'
   if (name.startsWith('SVG')) return 'svg'
   if (name === 'image-only input' || name === 'Input resolution' || name.startsWith('Output resolution') || name.startsWith('Output dimensions') || name.startsWith('Output count')) return 'upscale'
+  if (name === '透明 + JPEG' || name === 'upscale 文本' || name === 'upscale 8K 输入') return 'errorBody'
   if (name === '错误请求' || name === '错误结构' || name === '错误.status' || name === '错误.code' || name === '错误.type' || name === '错误.message' || name === '错误.http_code' || name === '错误.request_id' || name.startsWith('错误体') || name === 'stream 应被忽略：官方返回 JSON') return 'errorBody'
   return null
 }
