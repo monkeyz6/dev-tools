@@ -36,6 +36,7 @@ describe('videoCanRequery', () => {
     assert.equal(videoCanRequery(rec({ taskId: 't1', taskStatus: 'succeeded', videoUrl: 'https://cdn.example/v.mp4' })), false)
     assert.equal(videoCanRequery(rec({ taskId: 'v1_1', taskStatus: 'completed', videoUrl: 'https://cdn.example/v.mp4' })), false)
     assert.equal(videoCanRequery(rec({ taskId: 'v1_1', taskStatus: 'cancelled' })), false)
+    assert.equal(videoCanRequery(rec({ taskId: 't1', taskStatus: 'unknown' })), false)
   })
 
   it('有 taskId 且未终态，或 succeeded 但缺 video_url，可以查', () => {

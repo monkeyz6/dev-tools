@@ -59,6 +59,13 @@ describe('videoBuildReportSummary 能力矩阵归类', () => {
     assert.notEqual(pt.level, 'ok')
   })
 
+  it('HappyWan 缺错误体时拒绝能力不算通过', () => {
+    const row = capRow([rec([pass('预期拒绝'), fail('错误体')], { kind: 't2v', apiType: 'happywan' })], 'reject')
+    assert.ok(row)
+    assert.equal(row.level, 'fail')
+    assert.equal(row.passedCases, 0)
+  })
+
   it('素材登记的素材前缀校验仍归 material', () => {
     const records = [rec([pass('素材登记'), pass('素材 Action')], { kind: 'material-assets', expect: 'success' })]
     const summary = videoBuildReportSummary(records)

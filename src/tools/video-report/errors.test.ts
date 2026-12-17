@@ -101,6 +101,7 @@ describe('videoExpectedErrorFamily / videoShouldCheckErrorBody', () => {
     assert.equal(videoShouldCheckErrorBody({ status: 400, taskStatus: 'failed', apiType: 'google-omni' }), false)
     assert.equal(videoShouldCheckErrorBody({ status: 400, taskStatus: 'failed', apiType: 'minimax' }), false)
     assert.equal(videoShouldCheckErrorBody({ status: 400, taskStatus: 'failed', apiType: 'kling' }), false)
+    assert.equal(videoShouldCheckErrorBody({ status: 400, taskStatus: 'failed', apiType: 'happywan' }), false)
   })
 
   it('读 Google error.message / status', () => {

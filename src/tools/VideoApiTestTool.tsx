@@ -38,6 +38,12 @@ import {
   videoIsKlingPreset, videoKlingPath, videoKlingUrl, videoLooksLikeKlingModel,
 } from './video-report/kling'
 import {
+  HAPPYWAN_DEFAULT_MODEL, HAPPYWAN_MODEL_OPTIONS,
+  happywanAssembleChecks, happywanBuildPlan, happywanCapabilityHint, happywanCaseDefsFor, happywanCreateHeaders, happywanExpect,
+  happywanExtract, happywanFormatError, happywanIsTerminal, happywanQueryEndpoint,
+  videoHappyWanPath, videoHappyWanUrl, videoIsHappyWanPreset, videoLooksLikeHappyWanModel,
+} from './video-report/happywan'
+import {
   KLING_ELEMENT_DELETE_PATH, KLING_VOICE_DELETE_PATH,
   klingAssetRefTypeEcho, klingAssetTagEcho, klingAssetUrlOrDefault,
   klingAssetBillTargets, klingAssetBuildChecks, klingAssetBuildPlan, klingAssetElement, klingAssetElements, klingAssetExternalId, klingAssetIdStr, klingAssetListItems, klingAssetWantFromBody,
@@ -87,6 +93,7 @@ function videoDefaultModelFor(apiType: VideoApiType): string {
   if (apiType === 'google-omni') return OMNI_DEFAULT_MODEL
   if (apiType === 'minimax') return MINIMAX_DEFAULT_MODEL
   if (apiType === 'kling') return KLING_DEFAULT_MODEL
+  if (apiType === 'happywan') return HAPPYWAN_DEFAULT_MODEL
   return VIDEO_DEFAULT_MODEL
 }
 
@@ -94,6 +101,7 @@ function videoCasePreviewPath(apiType: VideoApiType, baseUrl: string, endpoint: 
   if (apiType === 'google-omni') return endpoint
   if (apiType === 'minimax') return videoMinimaxPath(baseUrl, endpoint)
   if (apiType === 'kling') return videoKlingPath(baseUrl, endpoint)
+  if (apiType === 'happywan') return videoHappyWanPath(baseUrl, endpoint)
   return videoSeedancePath(baseUrl, endpoint)
 }
 
@@ -574,6 +582,11 @@ function videoBuildChecks(rec: VideoRecord): VideoCheck[] {
     checks.push({ name: '成片交付', target: rec.targets.delivery, actual: rec.targets.delivery, pass: true, info: true })
   }
 
+  if (videoApiTypeOf(rec.apiType) === 'happywan') {
+    checks.push(...happywanAssembleChecks(rec))
+    return checks
+  }
+
   if (negative) {
     const out = videoNegativeOutcome(rec)
     if (rec.expect === 'reject') {
@@ -732,6 +745,7 @@ function videoBuildChecks(rec: VideoRecord): VideoCheck[] {
 function videoCapabilityHint(rec: Pick<VideoRecord, 'model' | 'apiType' | 'caseId'>): string {
   if (videoApiTypeOf(rec.apiType) === 'minimax') return minimaxCapabilityHint(rec.model)
   if (videoApiTypeOf(rec.apiType) === 'kling') return klingCapabilityHint(rec.model, rec.caseId)
+  if (videoApiTypeOf(rec.apiType) === 'happywan') return happywanCapabilityHint(rec.model)
   if (videoApiTypeOf(rec.apiType) === 'google-omni' && omniIs720OnlyModel(rec.model)) return '仅 720p'
   const req = VIDEO_CASE_DEFS.find(d => d.id === rec.caseId)?.requires
   if (req && !videoModelMeetsRequirement(rec.model, req)) return VIDEO_REQUIREMENT_LABEL[req]
@@ -746,6 +760,7 @@ function videoExpectFor(def: VideoCaseDef, model: string, apiType: VideoApiType 
   }
   if (apiType === 'minimax') return minimaxExpect(def, model)
   if (apiType === 'kling') return klingExpect(def, model)
+  if (apiType === 'happywan') return happywanExpect(def, model)
   if (!videoModelMeetsRequirement(model, def.requires)) return 'unsupported'
   const h = def.params.resolution ? VIDEO_RESOLUTION_HEIGHT[def.params.resolution.toLowerCase()] : undefined
   if (h && h > videoModelMaxResolution(model)) return 'unsupported'
@@ -759,7 +774,9 @@ function videoBuildCases(testMaterials: boolean, apiType: VideoApiType = 'seedan
       ? minimaxCaseDefsFor(model || MINIMAX_DEFAULT_MODEL)
       : apiType === 'kling'
         ? klingCaseDefsFor(model || KLING_DEFAULT_MODEL)
-        : (testMaterials ? [...VIDEO_MATERIAL_DEFS, ...VIDEO_CASE_DEFS] : VIDEO_CASE_DEFS)
+        : apiType === 'happywan'
+          ? happywanCaseDefsFor(model || HAPPYWAN_DEFAULT_MODEL)
+          : (testMaterials ? [...VIDEO_MATERIAL_DEFS, ...VIDEO_CASE_DEFS] : VIDEO_CASE_DEFS)
   return defs.map(d => ({
     id: d.id,
     def: d,
@@ -917,7 +934,9 @@ const VideoChannelsPane = React.memo(function VideoChannelsPane({
                 ? 'baseUrl 填网关根或官方根。含 oinone 或 ainowork（如 hk.ainowork.ai、api.ainowork.ai）时拼一次 /minimax/v2/...；路径里已有 /minimax 不再加。官方 api.minimax.io / api.minimax.cn 不加 /minimax。apiKey 经 AES-GCM 加密。'
                 : apiType === 'kling'
                   ? 'baseUrl 填网关根或官方根。含 oinone 或 ainowork 时拼一次 /kling/text-to-video/… 与 /kling/tasks?task_ids=；路径里已有 /kling 不再加。官方 api-singapore.klingai.com 不加 /kling，也不插 /byteplus。apiKey 经 AES-GCM 加密。'
-                  : 'baseUrl 填网关根。含 oinone 或 ainowork 时拼 /byteplus/api/v3/... 与 /byteplus/?Action=…，否则不加 /byteplus。末尾已是 /byteplus 不会再加一次。apiKey 经 AES-GCM 加密。'
+                  : apiType === 'happywan'
+                    ? 'baseUrl 填网关根或官方根。含 oinone 或 ainowork 时拼一次 /qwen/api/v1/services/aigc/video-generation/video-synthesis 与 /qwen/api/v1/tasks/{id}；路径里已有 /qwen 不再加。官方工作空间域名与 maas.qwencloudapi.com 不加 /qwen，也不插 /byteplus。apiKey 经 AES-GCM 加密。'
+                    : 'baseUrl 填网关根。含 oinone 或 ainowork 时拼 /byteplus/api/v3/... 与 /byteplus/?Action=…，否则不加 /byteplus。末尾已是 /byteplus 不会再加一次。apiKey 经 AES-GCM 加密。'
           }</span>
         </div>
       </Card>
@@ -1408,7 +1427,10 @@ function VideoApiTestTool() {
     } else if (t === 'kling') {
       setTestMaterials(false)
       if (!videoIsKlingPreset(model)) nextModel = KLING_DEFAULT_MODEL
-    } else if (omniLooksLikeModel(model) || videoLooksLikeMinimaxModel(model) || videoLooksLikeKlingModel(model)) {
+    } else if (t === 'happywan') {
+      setTestMaterials(false)
+      if (!videoIsHappyWanPreset(model)) nextModel = HAPPYWAN_DEFAULT_MODEL
+    } else if (omniLooksLikeModel(model) || videoLooksLikeMinimaxModel(model) || videoLooksLikeKlingModel(model) || videoLooksLikeHappyWanModel(model)) {
       nextModel = VIDEO_DEFAULT_MODEL
     }
     if (nextModel !== model) setModel(nextModel)
@@ -2023,6 +2045,150 @@ function VideoApiTestTool() {
       rec.error = e?.message || '成片元数据不可读'
     }
     rec.checks = videoBuildChecks(rec)
+  }
+
+  const pollHappyWan = async (
+    rec: VideoRecord, ch: VideoChannel, apiKey: string, initialJson: any,
+    shouldStop: () => boolean, immediate = false,
+  ): Promise<{ lastJson: any; stopped: boolean }> => {
+    const pollUrl = videoHappyWanUrl(ch.baseUrl, happywanQueryEndpoint(rec.taskId || ''))
+    const t0 = Date.now()
+    let lastJson: any = initialJson
+    let first = immediate
+    while (Date.now() - t0 < VIDEO_POLL_MAX_MS) {
+      if (shouldStop()) return { lastJson, stopped: true }
+      const st = happywanExtract(lastJson).status
+      if (!first && happywanIsTerminal(st)) break
+      if (!first) {
+        await sleep(VIDEO_POLL_MS)
+        if (shouldStop()) return { lastJson, stopped: true }
+      }
+      first = false
+      rec.pollCount += 1
+      const q = await videoFetch(pollUrl, VIDEO_REQUEST_TIMEOUT_MS, { headers: { Authorization: `Bearer ${apiKey}` } })
+      const qt = await q.text()
+      rec.status = q.status
+      rec.respHeaders = Object.fromEntries(q.headers.entries())
+      rec.rawSnippet = videoFormatBody(qt)
+      lastJson = videoParseJson(qt)
+      const echo = happywanExtract(lastJson)
+      rec.reqId = rec.reqId || rec.respHeaders['x-oneapi-request-id'] || rec.respHeaders['x-request-id'] || echo.requestId || ''
+      rec.taskStatus = echo.status || rec.taskStatus
+      rec.pollLog.push({ at: Date.now(), status: rec.taskStatus || '' })
+      if (q.status >= 400) break
+    }
+    return { lastJson, stopped: false }
+  }
+
+  const applyHappyWanEcho = (rec: VideoRecord, json: any) => {
+    const echo = happywanExtract(json)
+    rec.taskStatus = echo.status || rec.taskStatus
+    if (echo.taskId) rec.taskId = rec.taskId || echo.taskId
+    rec.reqId = rec.reqId || rec.respHeaders['x-oneapi-request-id'] || rec.respHeaders['x-request-id'] || echo.requestId || ''
+    if (echo.videoUrl) {
+      rec.videoUrl = echo.videoUrl
+      rec.targets.outputUri = echo.videoUrl
+    }
+    if (echo.lastFrameUrl) rec.targets.lastFrameUrl = echo.lastFrameUrl
+    if (echo.model) rec.targets.echoModel = echo.model
+    if (echo.outputFormat) rec.targets.echoFormat = echo.outputFormat
+    if (echo.dynamicRange) rec.targets.echoDynamicRange = echo.dynamicRange
+    if (echo.sr != null) rec.targets.echoSr = echo.sr
+    if (echo.ratio) rec.targets.echoRatio = echo.ratio
+    if (echo.outputDuration != null) rec.targets.echoDuration = echo.outputDuration
+    if (echo.inputDuration != null) rec.targets.echoInputDuration = echo.inputDuration
+    if (echo.fps != null) rec.targets.echoFps = echo.fps
+    if (echo.videoCount != null) rec.targets.echoVideoCount = echo.videoCount
+    if (echo.code || echo.message) rec.errorDetail = { code: echo.code || undefined, message: echo.message || undefined }
+    const usage: Record<string, number> = {}
+    if (echo.outputDuration != null) usage.output_video_duration = echo.outputDuration
+    if (echo.inputDuration != null) usage.input_video_duration = echo.inputDuration
+    if (echo.sr != null) usage.SR = echo.sr
+    if (echo.fps != null) usage.fps = echo.fps
+    if (echo.videoCount != null) usage.video_count = echo.videoCount
+    if (Object.keys(usage).length) rec.usage = usage
+    return echo
+  }
+
+  const finalizeHappyWan = async (rec: VideoRecord, lastJson: any) => {
+    const echo = applyHappyWanEcho(rec, lastJson)
+    const taskErr = happywanFormatError(echo)
+    const failed = rec.taskStatus === 'failed' || rec.taskStatus === 'cancelled' || rec.taskStatus === 'unknown'
+    const succeeded = rec.taskStatus === 'succeeded'
+    if (failed || !succeeded || !rec.videoUrl) {
+      rec.ok = false
+      rec.error = taskErr || videoOpenApiError(lastJson, rec.status, rec.rawSnippet) || (failed ? '任务失败' : succeeded ? '未返回 output.video_url' : `轮询超时（${VIDEO_POLL_MAX_MS / 60000} 分钟）任务仍未结束，可稍后「重试查询」`)
+      rec.checks = videoBuildChecks(rec)
+      return
+    }
+    try {
+      const meta = await probeVideoMeta(rec.videoUrl, 20000, { detectAudio: typeof rec.targets.audio === 'boolean' })
+      adoptProbedVideo(rec, rec.videoUrl, meta)
+    } catch (e: any) {
+      rec.ok = true
+      rec.probe = null
+      rec.error = e?.message || '成片元数据不可读'
+    }
+    if (typeof rec.targets.lastFrameUrl === 'string' && rec.targets.lastFrameUrl) {
+      try {
+        const size = await videoImageSize(rec.targets.lastFrameUrl, 20000)
+        rec.targets.lastFrameW = size.w
+        rec.targets.lastFrameH = size.h
+      } catch {
+        rec.targets.lastFrameProbe = 'failed'
+      }
+    }
+    rec.checks = videoBuildChecks(rec)
+  }
+
+  const runHappyWan = async (c: VideoCase, ch: VideoChannel, apiKey: string, rec: VideoRecord) => {
+    const built = happywanBuildPlan(c.def, model.trim() || HAPPYWAN_DEFAULT_MODEL, prompt, urlsRef.current)
+    if (built.missing) {
+      rec.ok = false
+      rec.error = built.missing
+      rec.skippedRoles = built.skipped
+      rec.checks = videoBuildChecks(rec)
+      return
+    }
+    let plan: VideoPlan = built.plan
+    rec.targets = { ...built.targets }
+    rec.skippedRoles = built.skipped
+    if (c.editedPreview != null) plan = videoParseEditedPreview(plan, c.editedPreview)
+    rec.sentPreview = JSON.stringify(plan.body, null, 2)
+
+    const resp = await videoFetch(videoHappyWanUrl(ch.baseUrl, plan.endpoint), VIDEO_SUBMIT_TIMEOUT_MS, {
+      method: 'POST', headers: happywanCreateHeaders(apiKey), body: JSON.stringify(plan.body),
+    })
+    const text = await resp.text()
+    rec.status = resp.status
+    rec.respHeaders = Object.fromEntries(resp.headers.entries())
+    rec.rawSnippet = videoFormatBody(text)
+    const json = videoParseJson(text)
+    const echo = applyHappyWanEcho(rec, json)
+    if (resp.status >= 400 || !echo.taskId) {
+      rec.ok = false
+      rec.error = happywanFormatError(echo) || videoOpenApiError(json, resp.status, text) || '未返回任务 id'
+      rec.checks = videoBuildChecks(rec)
+      return
+    }
+    rec.taskId = echo.taskId
+    rec.taskStatus = echo.status || 'pending'
+    rec.pollLog.push({ at: Date.now(), status: rec.taskStatus })
+    if (happywanIsTerminal(rec.taskStatus) && rec.taskStatus !== 'succeeded') {
+      rec.ok = false
+      rec.error = happywanFormatError(echo) || '任务失败'
+      rec.checks = videoBuildChecks(rec)
+      return
+    }
+
+    const polled = await pollHappyWan(rec, ch, apiKey, json, () => stopRef.current)
+    if (polled.stopped) {
+      rec.ok = false
+      rec.error = '已停止轮询'
+      rec.checks = videoBuildChecks(rec)
+      return
+    }
+    await finalizeHappyWan(rec, polled.lastJson)
   }
 
   const minimaxPlanFor = (def: VideoCaseDef, modelName: string, channelId: string, promptText: string, media: typeof urls) => {
@@ -2848,6 +3014,16 @@ function VideoApiTestTool() {
         } else {
           await finalizeMinimax(next, polled.lastJson)
         }
+      } else if (videoApiTypeOf(rec.apiType) === 'happywan') {
+        const polled = await pollHappyWan(next, ch, apiKey, null, () => requeryCancelRef.current.has(rec.id), true)
+        if (polled.stopped) {
+          cancelled = true
+          next.ok = false
+          next.error = '已停止查询'
+          next.checks = videoBuildChecks(next)
+        } else {
+          await finalizeHappyWan(next, polled.lastJson)
+        }
       } else if (videoApiTypeOf(rec.apiType) === 'kling') {
         const polled = await pollKling(next, ch, apiKey, null, () => requeryCancelRef.current.has(rec.id), true)
         if (polled.stopped) {
@@ -2962,7 +3138,7 @@ function VideoApiTestTool() {
       const probeSrc = omniLooksLikeFileUrl(src)
         ? await fetchOmniFileBlobUrl(src, next, { retries: 6 })
         : src
-      const meta = await probeVideoMeta(probeSrc, 20000, { detectAudio: typeof next.targets.generate_audio === 'boolean' })
+      const meta = await probeVideoMeta(probeSrc, 20000, { detectAudio: typeof next.targets.generate_audio === 'boolean' || typeof next.targets.audio === 'boolean' })
       adoptProbedVideo(next, src, meta)
       apply('成片已重新识别')
     } catch (e: any) {
@@ -3036,6 +3212,7 @@ function VideoApiTestTool() {
       if (apiType === 'google-omni') await runOmni(c, ch, apiKey, rec)
       else if (apiType === 'minimax') await runMinimax(c, ch, apiKey, rec)
       else if (apiType === 'kling') await runKling(c, ch, apiKey, rec)
+      else if (apiType === 'happywan') await runHappyWan(c, ch, apiKey, rec)
       else if (videoIsMaterialKind(c.kind)) await runOpenApi(c, ch, apiKey, rec)
       else await runTask(c, ch, apiKey, rec)
     } catch (e: any) {
@@ -3295,7 +3472,9 @@ function VideoApiTestTool() {
       ? omniBuildPlan(c.def, m, prompt, urls, omniSessionRef.current.lastInteractionId)
       : apiType === 'minimax'
         ? minimaxPlanFor(c.def, m, activeChId ?? '', prompt, urls)
-        : apiType === 'kling'
+        : apiType === 'happywan'
+          ? happywanBuildPlan(c.def, m, prompt, urls)
+          : apiType === 'kling'
           ? klingIsAssetKind(c.kind)
             ? klingAssetBuildPlan(c.def, m, prompt, urls, klingBoundSession(klingSessionRef.current, activeChId ?? '', currentRunIdRef.current, klingChannelSig(channelsRef.current.find(x => x.id === activeChId) ?? {})))
             : klingBuildPlan(c.def, m, prompt, urls)
@@ -3334,7 +3513,7 @@ function VideoApiTestTool() {
                 {built.skipped.join('；')}
               </div>
             )}
-            {(apiType === 'minimax' || apiType === 'kling') && built.missing && (
+            {(apiType === 'minimax' || apiType === 'kling' || apiType === 'happywan') && built.missing && (
               <div className="rounded-xl px-3 py-2 text-xs" style={{ background: 'var(--accentSub)', color: 'var(--t2)' }}>
                 {built.missing}
               </div>
@@ -3511,11 +3690,12 @@ function VideoApiTestTool() {
               { value: 'google-omni', label: 'Google Omni' },
               { value: 'minimax', label: 'MiniMax-H3' },
               { value: 'kling', label: 'Kling 4.0' },
+              { value: 'happywan', label: 'HappyWan' },
             ]} />
           </div>
           <div>
             <Label className="block mb-1.5">模型编码</Label>
-            <EditableSelect value={model} onChange={setModel} options={apiType === 'google-omni' ? OMNI_MODEL_OPTIONS : apiType === 'minimax' ? MINIMAX_MODEL_OPTIONS : apiType === 'kling' ? KLING_MODEL_OPTIONS : VIDEO_MODEL_OPTIONS} placeholder={videoDefaultModelFor(apiType)} />
+            <EditableSelect value={model} onChange={setModel} options={apiType === 'google-omni' ? OMNI_MODEL_OPTIONS : apiType === 'minimax' ? MINIMAX_MODEL_OPTIONS : apiType === 'kling' ? KLING_MODEL_OPTIONS : apiType === 'happywan' ? HAPPYWAN_MODEL_OPTIONS : VIDEO_MODEL_OPTIONS} placeholder={videoDefaultModelFor(apiType)} />
           </div>
           <div>
             <Label className="block mb-1.5">提示词</Label>
@@ -3538,7 +3718,9 @@ function VideoApiTestTool() {
               ? '默认仍是火山方舟官方文档的示例素材。链接由网关或 MiniMax 服务端拉取，需公网可匿名访问。参考图张数用例只重复左栏参考图；图+视频+音频那条三个都要有。缺了不发送。'
               : apiType === 'kling'
                 ? '首帧、尾帧、参考图、参考视频。中间帧复用参考图；全能参考里参考视频会同时当作特征视频和待编辑视频。默认仍是火山方舟示例，由可灵或网关的服务器拉取。空了不发送。'
-                : '默认是火山方舟官方文档的示例素材。链接由网关服务端拉取：需公网可匿名访问（Wikimedia 等对非浏览器 UA / 数据中心 IP 会 403、429），图片宽高 ≥300px、宽高比 0.4~2.5。'}
+                : apiType === 'happywan'
+                  ? '默认仍是火山方舟示例。链接由网关或 HappyWan 服务端拉取，需公网可匿名访问。首帧、尾帧、参考图、参考视频、参考音频按用例取用，缺了不发送，不退化成文生。'
+                  : '默认是火山方舟官方文档的示例素材。链接由网关服务端拉取：需公网可匿名访问（Wikimedia 等对非浏览器 UA / 数据中心 IP 会 403、429），图片宽高 ≥300px、宽高比 0.4~2.5。'}
         </p>
         <div className="flex flex-col gap-3">
           <div data-testid="videotest-first-frame">
@@ -3570,13 +3752,13 @@ function VideoApiTestTool() {
                 onError={e => { void recoverPlayableVideo(e.currentTarget, urls.refVideo.trim()) }} />
             )}
           </div>
-          {(apiType === 'seedance' || apiType === 'minimax') && (
+          {(apiType === 'seedance' || apiType === 'minimax' || apiType === 'happywan') && (
           <div data-testid="videotest-ref-audio">
             <Label className="block mb-1.5">参考音频</Label>
             <CustomInput value={urls.refAudio} onChange={v => setUrls(u => ({ ...u, refAudio: v }))} placeholder="https://…" />
           </div>
           )}
-          {apiType !== 'minimax' && apiType !== 'kling' && (
+          {apiType !== 'minimax' && apiType !== 'kling' && apiType !== 'happywan' && (
           <div data-testid="videotest-sensitive-face" className="pt-3" style={{ borderTop: '1px solid var(--border)' }}>
             <Label className="block mb-1.5">敏感人像</Label>
             <CustomInput value={urls.sensitiveFace} onChange={v => setUrls(u => ({ ...u, sensitiveFace: v }))} placeholder="https://…（名人 / 真人正脸）" />

@@ -76,7 +76,7 @@ function videoCapabilityKey(rawName: string): string | null {
   if (rawName === '任务列表') return 'taskList'
   if (rawName.startsWith('尾帧')) return 'lastFrame'
   if (rawName.startsWith('样片复用')) return 'draft'
-  if (rawName === '预期拒绝' || rawName === '预期不支持') return 'reject'
+  if (rawName === '预期拒绝' || rawName === '预期不支持' || rawName === '错误体') return 'reject'
   // 素材错误透传用例的核心校验：HTTP 严格 400、Error 位置与 Code / Message 透传、未建出素材。
   // 不进矩阵的话「预期拒绝」任意 4xx 就过，能力一览会把透传失败的批次标绿；
   // 「素材未创建」以素材开头，须先于下面的 material 规则命中，否则泄漏素材会错打红「素材登记」
