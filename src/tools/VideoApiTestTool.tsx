@@ -106,18 +106,19 @@ function videoCasePreviewPath(apiType: VideoApiType, baseUrl: string, endpoint: 
 }
 
 /**
- * 默认素材用火山方舟官方文档里的示例文件（`ark-project.tos-cn-beijing.volces.com`）：网关是服务端拉取，
+ * 默认素材用火山方舟官方文档里的示例文件（`arkdocs.tos-cn-beijing.volces.com`）：网关是服务端拉取，
  * 官方 TOS 桶对任意 UA 匿名可取，尺寸也都在 Seedance 2.x 输入范围内
  * （首尾帧 2048×2048；参考图 1280×706；参考视频 1280×720 · 24fps · 5.0s；参考音频 11.1s）。
+ * 旧桶 `ark-project.tos-cn-beijing.volces.com` 已 AccessDenied，存量默认链接在加载时换到这里。
  * 早期用 Wikimedia / MDN 公网文件：Wikimedia 对非浏览器 UA 403、对非标准缩略图宽度 400、对数据中心 IP 还会 429，
  * 网关侧统一表现成「素材转换失败: Failed to download media」，不能当默认。
  */
 const VIDEO_DEFAULT_URLS = {
-  firstFrame: 'https://ark-project.tos-cn-beijing.volces.com/doc_image/seepro_first_frame.jpeg',
-  lastFrame: 'https://ark-project.tos-cn-beijing.volces.com/doc_image/seepro_last_frame.jpeg',
-  refImage: 'https://ark-project.tos-cn-beijing.volces.com/doc_image/r2v_tea_pic1.jpg',
-  refVideo: 'https://ark-project.tos-cn-beijing.volces.com/doc_video/r2v_tea_video1.mp4',
-  refAudio: 'https://ark-project.tos-cn-beijing.volces.com/doc_audio/r2v_tea_audio1.mp3',
+  firstFrame: 'https://arkdocs.tos-cn-beijing.volces.com/images/video-generation/seepro_first_frame.jpeg',
+  lastFrame: 'https://arkdocs.tos-cn-beijing.volces.com/images/video-generation/seepro_last_frame.jpeg',
+  refImage: 'https://arkdocs.tos-cn-beijing.volces.com/images/video-generation/r2v_tea_pic1.jpg',
+  refVideo: 'https://arkdocs.tos-cn-beijing.volces.com/videos/video-generation/r2v_tea_video1.mp4',
+  refAudio: 'https://arkdocs.tos-cn-beijing.volces.com/audio/video-generation/r2v_tea_audio1.mp3',
   // 官方没有「真人名人」示例，仍用 Wikimedia Commons（CC 授权）：2020 中餐厅第四季发布会上的赵丽颖，仅供「拒绝 · 名人首帧」用例；
   // 960px 是 Wikimedia 标准缩略图宽度。网关拉不到时用例会记「请求异常」而不是「已拒绝」，左栏可换成自己的图
   sensitiveFace: 'https://upload.wikimedia.org/wikipedia/commons/thumb/b/bb/Zhao_Liying_at_Chinese_Restaurant_S4_Announcement_Conference%2C_31_July_2020_%28cropped%29.jpg/960px-Zhao_Liying_at_Chinese_Restaurant_S4_Announcement_Conference%2C_31_July_2020_%28cropped%29.jpg',
@@ -128,17 +129,26 @@ const VIDEO_LEGACY_DEFAULT_URLS: Record<keyof typeof VIDEO_DEFAULT_URLS, string[
   firstFrame: [
     'https://upload.wikimedia.org/wikipedia/commons/thumb/4/47/PNG_transparency_demonstration_1.png/320px-PNG_transparency_demonstration_1.png',
     'https://upload.wikimedia.org/wikipedia/commons/thumb/4/47/PNG_transparency_demonstration_1.png/960px-PNG_transparency_demonstration_1.png',
+    'https://ark-project.tos-cn-beijing.volces.com/doc_image/seepro_first_frame.jpeg',
   ],
   lastFrame: [
     'https://upload.wikimedia.org/wikipedia/commons/thumb/3/3f/Fronalpstock_big.jpg/320px-Fronalpstock_big.jpg',
     'https://upload.wikimedia.org/wikipedia/commons/thumb/3/3f/Fronalpstock_big.jpg/960px-Fronalpstock_big.jpg',
+    'https://ark-project.tos-cn-beijing.volces.com/doc_image/seepro_last_frame.jpeg',
   ],
   refImage: [
     'https://upload.wikimedia.org/wikipedia/commons/thumb/a/a7/Camponotus_flavomarginatus_ant.jpg/320px-Camponotus_flavomarginatus_ant.jpg',
     'https://upload.wikimedia.org/wikipedia/commons/thumb/a/a7/Camponotus_flavomarginatus_ant.jpg/960px-Camponotus_flavomarginatus_ant.jpg',
+    'https://ark-project.tos-cn-beijing.volces.com/doc_image/r2v_tea_pic1.jpg',
   ],
-  refVideo: ['https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4'],
-  refAudio: ['https://interactive-examples.mdn.mozilla.net/media/cc0-audio/t-rex-roar.mp3'],
+  refVideo: [
+    'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4',
+    'https://ark-project.tos-cn-beijing.volces.com/doc_video/r2v_tea_video1.mp4',
+  ],
+  refAudio: [
+    'https://interactive-examples.mdn.mozilla.net/media/cc0-audio/t-rex-roar.mp3',
+    'https://ark-project.tos-cn-beijing.volces.com/doc_audio/r2v_tea_audio1.mp3',
+  ],
   sensitiveFace: [
     'https://upload.wikimedia.org/wikipedia/commons/thumb/b/bb/Zhao_Liying_at_Chinese_Restaurant_S4_Announcement_Conference%2C_31_July_2020_%28cropped%29.jpg/640px-Zhao_Liying_at_Chinese_Restaurant_S4_Announcement_Conference%2C_31_July_2020_%28cropped%29.jpg',
   ],

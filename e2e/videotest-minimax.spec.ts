@@ -8,7 +8,7 @@ const CORS = {
   'Access-Control-Allow-Methods': '*',
 }
 
-const TEA_PIC = 'https://ark-project.tos-cn-beijing.volces.com/doc_image/r2v_tea_pic1.jpg'
+const TEA_PIC = 'https://arkdocs.tos-cn-beijing.volces.com/images/video-generation/r2v_tea_pic1.jpg'
 
 const MINIMAX_CASES = [
   '文生 · 768P · 16:9 · 5s',

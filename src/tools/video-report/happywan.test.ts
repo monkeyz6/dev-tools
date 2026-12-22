@@ -5,7 +5,7 @@ import type { VideoRecord } from './types.ts'
 import {
   HAPPYWAN_CASE_DEFS, HAPPYWAN_CREATE_ENDPOINT, HAPPYWAN_DEFAULT_MODEL,
   happywanAssembleChecks, happywanBuildChecks, happywanBuildPlan, happywanCapabilityHint, happywanCaseDefsFor, happywanExpect,
-  happywanExtract, happywanFormatError, happywanIsTerminal, happywanNormalizeStatus, happywanPixelVerdict, happywanQueryEndpoint,
+  HAPPYWAN_VIDEO_HOST, happywanExtract, happywanFormatError, happywanIsTerminal, happywanNormalizeStatus, happywanPixelVerdict, happywanQueryEndpoint, happywanTaskIdOk, happywanVideoHostVerdict,
   videoHappyWanFamily, videoHappyWanPath, videoHappyWanUrl, videoIsHappyWanPreset, videoLooksLikeHappyWanModel,
 } from './happywan.ts'
 
@@ -170,6 +170,14 @@ describe('happywanExtract', () => {
     assert.equal(happywanNormalizeStatus('CANCELED'), 'cancelled')
     assert.equal(happywanIsTerminal('unknown'), true)
     assert.equal(happywanIsTerminal('pending'), false)
+    assert.equal(happywanTaskIdOk('ebf47e56-5861-4e20-a9e7-6045dbc60736'), true)
+    assert.equal(happywanTaskIdOk('0385dc79-5ff8-4d82-bcb6-111111111111'), true)
+    assert.equal(happywanTaskIdOk('task_2eJffDH77SBkxT0rBYi4ZwurlVMvicm1'), false)
+    assert.equal(happywanTaskIdOk('task-hw'), false)
+    const badId = happywanBuildChecks(rec({ taskId: 'task_2eJffDH77SBkxT0rBYi4ZwurlVMvicm1' }))
+    assert.equal(badId.find(c => c.name === '任务 id')?.pass, false)
+    const goodId = happywanBuildChecks(rec({}))
+    assert.equal(goodId.find(c => c.name === '任务 id')?.pass, true)
     const failed = happywanExtract({
       output: { task_status: 'FAILED', code: 'InvalidParameter', message: 'duration' },
       request_id: 'req-f',
@@ -184,8 +192,8 @@ function rec(partial: Partial<VideoRecord> & { targets?: VideoRecord['targets'] 
     id: '1', time: 1, caseName: '文生 · 480P · 16:9 · 5s', caseDesc: '', channelName: 'c',
     model: 'happywan', prompt: '海浪', apiType: 'happywan', kind: 't2v', caseId: 'happywan:t2v-480', expect: 'success',
     testMaterials: false, skippedRoles: [], status: 200, respHeaders: {}, reqId: 'req-1', sentPreview: '',
-    ok: true, error: null, rawSnippet: '', taskId: 'task-1', taskStatus: 'succeeded', pollCount: 1,
-    videoUrl: 'https://cdn.example/a.mp4', probe: { w: 854, h: 480, duration: 5 },
+    ok: true, error: null, rawSnippet: '', taskId: 'ebf47e56-5861-4e20-a9e7-6045dbc60736', taskStatus: 'succeeded', pollCount: 1,
+    videoUrl: `https://${HAPPYWAN_VIDEO_HOST}/1d/a8/a.mp4?Expires=1&Signature=abc`, probe: { w: 854, h: 480, duration: 5 },
     usage: null, durationMs: 1, checks: [], pollLog: [],
     ...partial,
     targets: {
@@ -210,7 +218,12 @@ describe('happywanBuildChecks', () => {
     assert.equal(yaak.find(c => c.name === '动态范围回显')?.pass, true)
     assert.equal(yaak.find(c => c.name === '格式回显')?.info, true)
     assert.equal(yaak.find(c => c.name === '分辨率')?.pass, true)
-    assert.equal(checks.some(c => c.name === '官方域名'), false)
+    assert.equal(checks.find(c => c.name === '官方域名')?.pass, true)
+    assert.equal(checks.find(c => c.name === '官方域名')?.actual, HAPPYWAN_VIDEO_HOST)
+    const otherHost = happywanBuildChecks(rec({ videoUrl: 'https://cdn.example/a.mp4', targets: { outputUri: null } }))
+    assert.equal(otherHost.find(c => c.name === '官方域名')?.pass, false)
+    assert.equal(happywanVideoHostVerdict(`http://${HAPPYWAN_VIDEO_HOST}/a.mp4`).pass, false)
+    assert.equal(happywanVideoHostVerdict(`https://${HAPPYWAN_VIDEO_HOST}:8443/a.mp4`).pass, false)
     const square = happywanBuildChecks(rec({
       model: 'happywan-prime',
       probe: { w: 1440, h: 1440, duration: 5 },

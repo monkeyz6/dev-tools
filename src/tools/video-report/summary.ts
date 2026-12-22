@@ -59,7 +59,7 @@ const VIDEO_CAPABILITY_LABEL: Record<string, string> = {
 
 function videoCapabilityKey(rawName: string): string | null {
   if (rawName.startsWith('请求成功') || rawName.startsWith('OpenAPI')) return 'request'
-  if (rawName === '任务状态') return 'task'
+  if (rawName === '任务状态' || rawName === '任务 id') return 'task'
   if (rawName === '增强提示词') return 'prompt'
   if (rawName === '任务类型') return 'taskType'
   if (rawName === '视频地址') return 'videoUrl'

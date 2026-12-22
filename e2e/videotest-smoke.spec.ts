@@ -98,7 +98,7 @@ test('改 URL 后用例预览重写；素材开关改写成 asset://', async ({ 
   await page.getByText('首尾帧', { exact: true }).click()
   await expect(page.getByText('请求预览（可编辑）')).toBeVisible()
   const framesPreview = page.locator('[data-case-name="首尾帧"] textarea')
-  await expect(framesPreview).toContainText('ark-project.tos-cn-beijing.volces.com/doc_image/seepro_first_frame.jpeg')
+  await expect(framesPreview).toContainText('arkdocs.tos-cn-beijing.volces.com/images/video-generation/seepro_first_frame.jpeg')
 
   await inputByLabel(page, '首帧').fill('https://example.com/custom-first.png')
   await expect(framesPreview).toContainText('https://example.com/custom-first.png')
@@ -869,7 +869,7 @@ function writeKv(page: import('@playwright/test').Page, key: string, value: stri
 test('旧版默认素材链接自动迁到官方示例；素材拉取失败不算「已拒绝」', async ({ page }) => {
   // 先让 App 建库，再把旧版默认链接（Wikimedia 320px / MDN）与一条用户手改过的链接写进 videotest-ui
   await page.goto('/tools/videotest')
-  await expect(inputByLabel(page, '首帧')).toHaveValue(/ark-project\.tos-cn-beijing\.volces\.com/)
+  await expect(inputByLabel(page, '首帧')).toHaveValue(/arkdocs\.tos-cn-beijing\.volces\.com/)
   await writeKv(page, 'videotest-ui', JSON.stringify({
     firstFrame: 'https://upload.wikimedia.org/wikipedia/commons/thumb/4/47/PNG_transparency_demonstration_1.png/320px-PNG_transparency_demonstration_1.png',
     lastFrame: 'https://upload.wikimedia.org/wikipedia/commons/thumb/3/3f/Fronalpstock_big.jpg/960px-Fronalpstock_big.jpg',
@@ -879,11 +879,11 @@ test('旧版默认素材链接自动迁到官方示例；素材拉取失败不�
     sensitiveFace: 'https://upload.wikimedia.org/wikipedia/commons/thumb/b/bb/Zhao_Liying_at_Chinese_Restaurant_S4_Announcement_Conference%2C_31_July_2020_%28cropped%29.jpg/640px-Zhao_Liying_at_Chinese_Restaurant_S4_Announcement_Conference%2C_31_July_2020_%28cropped%29.jpg',
   }))
   await page.reload()
-  await expect(inputByLabel(page, '首帧')).toHaveValue('https://ark-project.tos-cn-beijing.volces.com/doc_image/seepro_first_frame.jpeg')
-  await expect(inputByLabel(page, '尾帧')).toHaveValue('https://ark-project.tos-cn-beijing.volces.com/doc_image/seepro_last_frame.jpeg')
+  await expect(inputByLabel(page, '首帧')).toHaveValue('https://arkdocs.tos-cn-beijing.volces.com/images/video-generation/seepro_first_frame.jpeg')
+  await expect(inputByLabel(page, '尾帧')).toHaveValue('https://arkdocs.tos-cn-beijing.volces.com/images/video-generation/seepro_last_frame.jpeg')
   await expect(inputByLabel(page, '参考图')).toHaveValue('https://my.cdn.example/custom-ref.png')
-  await expect(inputByLabel(page, '参考视频')).toHaveValue('https://ark-project.tos-cn-beijing.volces.com/doc_video/r2v_tea_video1.mp4')
-  await expect(inputByLabel(page, '参考音频')).toHaveValue('https://ark-project.tos-cn-beijing.volces.com/doc_audio/r2v_tea_audio1.mp3')
+  await expect(inputByLabel(page, '参考视频')).toHaveValue('https://arkdocs.tos-cn-beijing.volces.com/videos/video-generation/r2v_tea_video1.mp4')
+  await expect(inputByLabel(page, '参考音频')).toHaveValue('https://arkdocs.tos-cn-beijing.volces.com/audio/video-generation/r2v_tea_audio1.mp3')
   await expect(inputByLabel(page, '敏感人像')).toHaveValue(/960px-Zhao_Liying/)
 
   // 网关拉不到名人图 → 火山返回 400「素材转换失败」：这不是模型拒绝，应记「请求异常」

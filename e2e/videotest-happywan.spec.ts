@@ -147,7 +147,7 @@ test('HappyWan mock：ainowork 走 /qwen，时长 1 秒已拒绝，8K 出片算�
   const posts: { url: string; body: any; asyncHeader: string; auth: string }[] = []
   const queries: string[] = []
 
-  await page.route('https://cdn.example/**', route => route.fulfill({
+  await page.route('https://dashscope-a717.oss-accelerate.aliyuncs.com/**', route => route.fulfill({
     status: 200, contentType: 'video/mp4', headers: CORS, body: 'fakevid',
   }))
   await page.route(url => /video-synthesis|\/api\/v1\/tasks\//.test(String(url)), async route => {
@@ -164,9 +164,9 @@ test('HappyWan mock：ainowork 走 /qwen，时长 1 秒已拒绝，8K 出片算�
           request_id: 'req-query',
           model: 'happywan',
           output: {
-            task_id: 'task-hw',
+            task_id: 'ebf47e56-5861-4e20-a9e7-6045dbc60736',
             task_status: 'SUCCEEDED',
-            video_url: 'https://cdn.example/out.mp4',
+            video_url: 'https://dashscope-a717.oss-accelerate.aliyuncs.com/1d/a8/out.mp4?Expires=1&Signature=abc',
             output_format: 'mp4',
           },
           usage: {
@@ -205,7 +205,7 @@ test('HappyWan mock：ainowork 走 /qwen，时长 1 秒已拒绝，8K 出片算�
       status: 200,
       body: JSON.stringify({
         request_id: 'req-create',
-        output: { task_id: 'task-hw', task_status: 'PENDING' },
+        output: { task_id: 'ebf47e56-5861-4e20-a9e7-6045dbc60736', task_status: 'PENDING' },
       }),
     })
   })
@@ -236,6 +236,6 @@ test('HappyWan mock：ainowork 走 /qwen，时长 1 秒已拒绝，8K 出片算�
   expect(posts[0].body.parameters.audio).toBe(false)
   expect(posts[1].body.parameters.duration).toBe(1)
   expect(posts[2].body.parameters.resolution).toBe('8K')
-  expect(queries.some(u => u.includes('/qwen/api/v1/tasks/task-hw'))).toBeTruthy()
+  expect(queries.some(u => u.includes('/qwen/api/v1/tasks/ebf47e56-5861-4e20-a9e7-6045dbc60736'))).toBeTruthy()
   expect(queries.length).toBe(2)
 })

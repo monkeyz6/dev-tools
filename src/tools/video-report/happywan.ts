@@ -186,6 +186,34 @@ export function happywanCaseDefsFor(_model?: string): VideoCaseDef[] {
   return HAPPYWAN_CASE_DEFS
 }
 
+/**
+ * 官方示例和实测成功响应里的 task_id 都是 UUID 第 4 版：
+ * 8-4-4-4-12 位十六进制，第三段以 4 开头，第四段以 8/9/a/b 开头。
+ * 网关改写成 `task_` 前缀不算官方格式。
+ */
+export const HAPPYWAN_TASK_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+/** 成片必须落在这个主机。只比 hostname，路径和签名忽略。 */
+export const HAPPYWAN_VIDEO_HOST = 'dashscope-a717.oss-accelerate.aliyuncs.com'
+
+export function happywanVideoHostVerdict(videoUrl: string): { pass: boolean; actual: string } {
+  let u: URL
+  try {
+    u = new URL(videoUrl)
+  } catch {
+    return { pass: false, actual: '无法解析' }
+  }
+  const host = u.hostname.toLowerCase()
+  if (u.protocol !== 'https:') return { pass: false, actual: host ? `非 https · ${host}` : '非 https' }
+  if (!host) return { pass: false, actual: '无法解析' }
+  if (u.port && u.port !== '443') return { pass: false, actual: `带端口 · ${host}:${u.port}` }
+  return { pass: host === HAPPYWAN_VIDEO_HOST, actual: host }
+}
+
+export function happywanTaskIdOk(id: string | null | undefined): boolean {
+  return !!id && HAPPYWAN_TASK_ID_RE.test(id.trim())
+}
+
 export function happywanQueryEndpoint(taskId: string): string {
   return `/api/v1/tasks/${encodeURIComponent(taskId)}`
 }
@@ -534,6 +562,16 @@ function pushNegative(checks: VideoCheck[], rec: VideoRecord, name: '预期拒�
   }
 }
 
+function pushTaskId(checks: VideoCheck[], rec: VideoRecord) {
+  if (!rec.taskId) return
+  checks.push({
+    name: '任务 id',
+    target: 'UUID',
+    actual: rec.taskId,
+    pass: happywanTaskIdOk(rec.taskId),
+  })
+}
+
 function happywanMovUnreadable(rec: VideoRecord): boolean {
   return rec.targets.outputFormat === 'mov' && !(rec.probe && rec.probe.w && rec.probe.h && rec.probe.duration > 0)
 }
@@ -554,6 +592,11 @@ export function happywanBuildChecks(rec: VideoRecord): VideoCheck[] {
   }
   const remote = happywanRemoteUrl(rec)
   checks.push({ name: '视频地址', target: 'output.video_url', actual: remote || rec.videoUrl || '无', pass: /^https?:\/\//i.test(remote) })
+  if (remote) {
+    const host = happywanVideoHostVerdict(remote)
+    checks.push({ name: '官方域名', target: HAPPYWAN_VIDEO_HOST, actual: host.actual, pass: host.pass })
+  }
+  pushTaskId(checks, rec)
   if (!succeeded) return checks
 
   const echoModel = typeof rec.targets.echoModel === 'string' ? rec.targets.echoModel : ''
@@ -742,6 +785,7 @@ export function happywanAssembleChecks(rec: VideoRecord): VideoCheck[] {
   if (rec.expect === 'reject') {
     const checks: VideoCheck[] = []
     pushNegative(checks, rec, '预期拒绝', '4xx（非 401/403/408/429）或任务 failed')
+    pushTaskId(checks, rec)
     return checks
   }
   if (rec.expect === 'unsupported') {
@@ -759,6 +803,7 @@ export function happywanAssembleChecks(rec: VideoRecord): VideoCheck[] {
     }
     const checks: VideoCheck[] = []
     pushNegative(checks, rec, '预期不支持', `4xx 或任务 failed（能力表：${happywanCapabilityHint(rec.model)}）`)
+    pushTaskId(checks, rec)
     return checks
   }
   return happywanBuildChecks(rec)
