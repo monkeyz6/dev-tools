@@ -50,8 +50,9 @@ export interface ProductDef {
 /* ==========================================================================
  * SEEDANCE（视频）— token 计费，国内 元/百万token & 海外 $/百万token
  * 数据与「Seedance 计费」工具（SeedanceTool.tsx）对齐（2.5 含 1080p：
- * 国内 77/46、海外 $11.70/$7.00，无 4K）：国内 2.0 / 2.0-fast / 2.0-mini / 2.5，
- * 海外 dreamina 2-0 / 2-0-fast / 2-0-mini / 2.5。
+ * 国内 77/46、海外 $11.70/$7.00，无 4K；2.6 无 480p：国内 720p 70/42、
+ * 1080p 77/46、4K 31/19，海外 720p $11.70/$7.00、1080p $12.80/$7.70、4K $5.20/$3.20）：
+ * 国内 2.0 / 2.0-fast / 2.0-mini / 2.5 / 2.6，海外 dreamina 同系列。
  * 来源：火山方舟 https://www.volcengine.com/docs/82379/1587798
  * ==========================================================================
  */
@@ -97,6 +98,16 @@ const SEEDANCE: ProductDef = {
             { id: "fhd", label: "FHD · 1080p", priceNo: 77, priceYes: 46 },
           ],
         },
+        {
+          id: "doubao-seedance-2-6",
+          label: "doubao-seedance-2.6",
+          desc: "无 480p、无样片。720p / 1080p / 4K。",
+          tiers: [
+            { id: "hd", label: "720p", priceNo: 70, priceYes: 42 },
+            { id: "fhd", label: "1080p", priceNo: 77, priceYes: 46 },
+            { id: "uhd", label: "4K", priceNo: 31, priceYes: 19 },
+          ],
+        },
       ],
     },
     {
@@ -133,6 +144,16 @@ const SEEDANCE: ProductDef = {
           tiers: [
             { id: "hd", label: "HD · 480p/720p", priceNo: 10.7, priceYes: 6.4 },
             { id: "fhd", label: "FHD · 1080p", priceNo: 11.7, priceYes: 7.0 },
+          ],
+        },
+        {
+          id: "dreamina-seedance-2-6-261215",
+          label: "dreamina-seedance-2-6-261215",
+          desc: "无 480p、无样片。720p / 1080p / 4K。",
+          tiers: [
+            { id: "hd", label: "720p", priceNo: 11.7, priceYes: 7.0 },
+            { id: "fhd", label: "1080p", priceNo: 12.8, priceYes: 7.7 },
+            { id: "uhd", label: "4K", priceNo: 5.2, priceYes: 3.2 },
           ],
         },
       ],

@@ -7,6 +7,8 @@ import { IconChevron } from '../shared/icons'
 // 国内：火山方舟官方定价（元/百万Token）。海外：BytePlus ModelArk 官方美元定价
 // （美元/百万Token）。2.5 的 1080p 于 2026-10 查阅价目：国内不含视频 77、含视频 46；
 // 海外不含视频 $11.70、含视频 $7.00。480p/720p 仍是国内 70/42、海外 $10.70/$6.40。
+// 2.6（2026-12-21）：无 480p。国内 720p 70/42、1080p 77/46、4K 31/19。
+// 海外 720p $11.70/$7.00、1080p $12.80/$7.70、4K $5.20/$3.20。
 
 type RegionKey = 'cn' | 'us'
 
@@ -15,6 +17,7 @@ interface PriceTier { id: string; label: string; resolutions: string[]; price: T
 interface ModelDef { name: string; desc: string; tiers: PriceTier[] }
 
 const INTL_25_KEY = 'dreamina-seedance-2-5-260628'
+const INTL_26_KEY = 'dreamina-seedance-2-6-261215'
 const DEFAULT_RATE = 7
 
 type SeedCalcResult =
@@ -50,6 +53,15 @@ const SEEDANCE_PRICING: Record<RegionKey, Record<string, ModelDef>> = {
         { id: 'fhd', label: 'FHD · 1080p',    resolutions: ['1080p'],         price: { no: 77, yes: 46 } },
       ],
     },
+    'doubao-seedance-2.6': {
+      name: 'doubao-seedance-2.6',
+      desc: '无 480p、无样片。720p / 1080p / 4K。',
+      tiers: [
+        { id: 'hd',  label: '720p',  resolutions: ['720p'],  price: { no: 70, yes: 42 } },
+        { id: 'fhd', label: '1080p', resolutions: ['1080p'], price: { no: 77, yes: 46 } },
+        { id: 'uhd', label: '4K',    resolutions: ['4K'],    price: { no: 31, yes: 19 } },
+      ],
+    },
   },
   us: {
     'dreamina-seedance-2-0-260128': {
@@ -77,6 +89,15 @@ const SEEDANCE_PRICING: Record<RegionKey, Record<string, ModelDef>> = {
       tiers: [
         { id: 'hd',  label: 'HD · 480p/720p', resolutions: ['480p', '720p'], price: { no: 10.7, yes: 6.4 } },
         { id: 'fhd', label: 'FHD · 1080p',    resolutions: ['1080p'],         price: { no: 11.7, yes: 7.0 } },
+      ],
+    },
+    [INTL_26_KEY]: {
+      name: INTL_26_KEY,
+      desc: '无 480p、无样片。720p / 1080p / 4K。',
+      tiers: [
+        { id: 'hd',  label: '720p',  resolutions: ['720p'],  price: { no: 11.7, yes: 7.0 } },
+        { id: 'fhd', label: '1080p', resolutions: ['1080p'], price: { no: 12.8, yes: 7.7 } },
+        { id: 'uhd', label: '4K',    resolutions: ['4K'],    price: { no: 5.2, yes: 3.2 } },
       ],
     },
   },

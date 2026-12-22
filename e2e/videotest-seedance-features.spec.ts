@@ -327,4 +327,24 @@ test.describe('视频接口测试：Seedance 新增功能用例', () => {
     await expect(caseBox(page, '文生 · 仅必填')).not.toContainText('轮询超时')
     expect(polls).toBe(1)
   })
+
+  test('2.6：480p 与样片预期不支持，4K 正向，其余 480p 用例改发 720p', async ({ page }) => {
+    await setupChannel(page, 'doubao-seedance-2-6')
+    await expect(caseBox(page, '480p · 9:16 · 4s').getByText('预期不支持', { exact: true })).toBeVisible()
+    await expect(caseBox(page, '样片 · 480p').getByText('预期不支持', { exact: true })).toBeVisible()
+    await expect(caseBox(page, '样片转正式 · 1080p').getByText('预期不支持', { exact: true })).toBeVisible()
+    await expect(caseBox(page, '4K · 16:9 · 4s').getByText('预期不支持', { exact: true })).toHaveCount(0)
+    await expect(caseBox(page, '1080p · 1:1 · 5s').getByText('预期不支持', { exact: true })).toHaveCount(0)
+
+    const auto = '智能时长 · 720p · 4:3'
+    await page.getByText(auto, { exact: true }).click()
+    await expect(caseBox(page, auto).locator('textarea')).toContainText('"model": "doubao-seedance-2-6"')
+    await expect(caseBox(page, auto).locator('textarea')).toContainText('"resolution": "720p"')
+    await expect(caseBox(page, auto).locator('textarea')).toContainText('"duration": -1')
+    await expect(caseBox(page, '输出 mov · 720p · 4s').getByText('预期不支持', { exact: true })).toHaveCount(0)
+    await expect(caseBox(page, '仅参考音频').getByText('预期不支持', { exact: true })).toHaveCount(0)
+
+    await page.getByText('480p · 9:16 · 4s', { exact: true }).click()
+    await expect(caseBox(page, '480p · 9:16 · 4s').locator('textarea')).toContainText('"resolution": "480p"')
+  })
 })

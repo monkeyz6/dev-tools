@@ -73,7 +73,7 @@ export interface VideoCaseParams {
 }
 
 /** 用例要求的模型能力；不满足时按「预期不支持」运行 */
-export type VideoCaseRequirement = 'seedance-2.5'
+export type VideoCaseRequirement = 'seedance-2.5' | 'seedance-2.5-or-2.6'
 
 export interface VideoCaseDef {
   id: string
@@ -162,12 +162,12 @@ export const VIDEO_CASE_DEFS: VideoCaseDef[] = [
   },
   {
     id: 'res-4k', name: '4K · 16:9 · 4s', kind: 't2v', expect: 'success',
-    desc: '4K 横版 4s；仅 2.0 标准版官方支持，fast / mini / 2.5 按「预期不支持」判定',
+    desc: '4K 横版 4s；2.0 标准版与 2.6 官方支持，fast / mini / 2.5 / 2.6-flash 按「预期不支持」判定',
     params: { resolution: '4k', ratio: '16:9', duration: 4 },
   },
   {
     id: 't2v-auto-duration', name: '智能时长 · 480p · 4:3', kind: 't2v', expect: 'success',
-    desc: 'duration=-1 由模型自选时长：回显 duration 须在模型范围内（2.0 系列 4~15s、2.5 为 4~30s），成片时长与回显一致',
+    desc: 'duration=-1 由模型自选时长：回显 duration 须在模型范围内（2.0 系列 4~15s、2.5 与 2.6 为 4~30s），成片时长与回显一致',
     params: { resolution: '480p', ratio: '4:3', duration: -1 },
   },
   {
@@ -187,29 +187,29 @@ export const VIDEO_CASE_DEFS: VideoCaseDef[] = [
   },
   {
     id: 'ref-image-audio', name: '参考图 + 音频 · 480p', kind: 'ref-image-audio', expect: 'success',
-    desc: '参考图 + 参考音频（2.0 系列音频须搭配图片或视频），480p 16:9 4s',
+    desc: '参考图 + 参考音频（2.0 系列音频须搭配图片或视频），480p 16:9 4s；2.6 无 480p，改发 720p',
     params: { resolution: '480p', ratio: '16:9', duration: 4 },
   },
   {
     id: 'ref-video-edit', name: '视频编辑', kind: 'ref-video-edit', expect: 'success',
-    desc: '只传参考视频，提示词含「编辑视频」，ratio=adaptive、duration=-1，480p；2.5 要求宽高比与时长跟参考视频一致，2.0 系列官方不保证、只记提示',
+    desc: '只传参考视频，提示词含「编辑视频」，ratio=adaptive、duration=-1，480p；2.5 / 2.6 要求宽高比与时长跟参考视频一致，2.0 系列官方不保证、只记提示。2.6 无 480p，改发 720p',
     prompt: '编辑视频：把视频中的茶杯改成红色的陶瓷杯，其余画面保持不变',
     params: { resolution: '480p', ratio: 'adaptive', duration: -1 },
   },
   {
     id: 'ref-video-extend', name: '视频延长', kind: 'ref-video-extend', expect: 'success',
-    desc: '只传参考视频，提示词含「向后延长」，ratio=adaptive，480p 4s；2.5 要求宽高比与参考视频一致，2.0 系列只记提示',
+    desc: '只传参考视频，提示词含「向后延长」，ratio=adaptive，480p 4s；2.5 / 2.6 要求宽高比与参考视频一致，2.0 系列只记提示。2.6 无 480p，改发 720p',
     prompt: '向后延长视频：延续原视频的镜头运动和画面风格，续写接下来的内容',
     params: { resolution: '480p', ratio: 'adaptive', duration: 4 },
   },
   {
-    id: 'ref-audio-only', name: '仅参考音频', kind: 'ref-audio-only', expect: 'success', requires: 'seedance-2.5',
-    desc: '只传参考音频，480p 16:9 4s；仅 2.5 支持，2.0 系列官方要求音频搭配图片或视频，按「预期不支持」判定',
+    id: 'ref-audio-only', name: '仅参考音频', kind: 'ref-audio-only', expect: 'success', requires: 'seedance-2.5-or-2.6',
+    desc: '只传参考音频，480p 16:9 4s；2.5 与 2.6 支持，2.0 系列官方要求音频搭配图片或视频，按「预期不支持」判定。2.6 无 480p，改发 720p',
     params: { resolution: '480p', ratio: '16:9', duration: 4 },
   },
   {
-    id: 'output-mov', name: '输出 mov · 480p · 4s', kind: 't2v', expect: 'success', requires: 'seedance-2.5',
-    desc: 'output_format=mov（H.264 yuv444p + PCM）；官方查询响应不返回 output_format，本条只验被接受并出片，浏览器读不出 mov 元数据时只记提示；仅 2.5 支持',
+    id: 'output-mov', name: '输出 mov · 480p · 4s', kind: 't2v', expect: 'success', requires: 'seedance-2.5-or-2.6',
+    desc: 'output_format=mov（H.264 yuv444p + PCM）；官方查询响应不返回 output_format，本条只验被接受并出片，浏览器读不出 mov 元数据时只记提示；2.5 与 2.6 支持。2.6 无 480p，改发 720p',
     params: { resolution: '480p', ratio: '16:9', duration: 4, output_format: 'mov' },
   },
   {
@@ -242,7 +242,8 @@ export const VIDEO_RESOLUTION_HEIGHT: Record<string, number> = { '360p': 360, '4
  * - Omni 1.1：360p / 720p / 1080p / 4K
  * - 2.0-fast / 2.0-mini：官方只到 720p
  * - 2.5（doubao/dreamina-seedance-2-5）：2026-08-17 起官方原生 1080p，仍无 4K
- * - 其余（2.0 标准版及自定义 id）：视为支持 4K
+ * - 2.6-flash：官方价目只有 720p / 1080p，API 尚未开放，不进预设
+ * - 2.6 标准版与其余（2.0 标准版及自定义 id）：视为支持 4K
  */
 export function videoModelMaxResolution(model: string): number {
   const id = model.trim()
@@ -251,24 +252,74 @@ export function videoModelMaxResolution(model: string): number {
     if (/omni-flash-preview|gemini-omni-flash-preview/i.test(id)) return 720
     return 2160
   }
+  if (videoIsSeedance26Flash(id)) return 1080
   if (/-(fast|mini)(-|$)/i.test(id)) return 720
   if (videoIsSeedance25(id)) return 1080
   return 2160
 }
 
-/** doubao / dreamina-seedance-2-5（含日期快照）；样片、仅音频、mov 输出只有它支持 */
+/** doubao / dreamina-seedance-2-5（含日期快照）。样片只它支持；2.6 不是 2.5 */
 export function videoIsSeedance25(model: string): boolean {
   return /2-5|2\.5/i.test(model.trim())
+}
+
+/** doubao / dreamina-seedance-2-6（含 2.6、日期快照和尚未开放的 flash）。不认 2-60 这种更长数字 */
+export function videoIsSeedance26(model: string): boolean {
+  return /seedance-2-6(?!\d)|seedance-2\.6(?!\d)/i.test(model.trim())
+}
+
+export function videoIsSeedance26Flash(model: string): boolean {
+  return /seedance-2-6-flash|seedance-2\.6-flash/i.test(model.trim())
+}
+
+/** 2.6 没有 480p。这些用例测的是别的能力，改发 720p；专门的 480p 档和样片保持 480p */
+const SEEDANCE_26_LIFT_480 = new Set([
+  't2v-auto-duration',
+  'ref-image-audio',
+  'ref-video-edit',
+  'ref-video-extend',
+  'ref-audio-only',
+  'output-mov',
+])
+
+export function videoSeedanceView(def: VideoCaseDef, model: string): { name: string; desc: string; params: VideoCaseParams } {
+  const lift = videoIsSeedance26(model) && SEEDANCE_26_LIFT_480.has(def.id) && def.params.resolution?.toLowerCase() === '480p'
+  if (!lift) return { name: def.name, desc: def.desc, params: def.params }
+  return {
+    name: def.name.replace(/480p/g, '720p'),
+    // 「无 480p，改发 720p」是说明 2.6 不支持 480p，不能跟着档位一起改
+    desc: def.desc.replace(/480p(?!，改发)/g, '720p'),
+    params: { ...def.params, resolution: '720p' },
+  }
+}
+
+/** 2.6 的 480p，或高于能力表上限的档位，都不算该模型能出的分辨率。500p 这种未知档不在表里，不在这里判 */
+export function videoSeedanceResolutionOk(model: string, resolution: string): boolean {
+  const r = resolution.toLowerCase()
+  if (videoIsSeedance26(model) && r === '480p') return false
+  const h = VIDEO_RESOLUTION_HEIGHT[r]
+  if (h && h > videoModelMaxResolution(model)) return false
+  return true
+}
+
+/** Seedance 用例在当前模型上的预期。拒绝类由调用方先拦下 */
+export function videoSeedanceExpect(def: VideoCaseDef, model: string): 'success' | 'unsupported' {
+  if (!videoModelMeetsRequirement(model, def.requires)) return 'unsupported'
+  const res = videoSeedanceView(def, model).params.resolution
+  if (res && !videoSeedanceResolutionOk(model, res)) return 'unsupported'
+  return 'success'
 }
 
 export function videoModelMeetsRequirement(model: string, req: VideoCaseRequirement | undefined): boolean {
   if (!req) return true
   if (req === 'seedance-2.5') return videoIsSeedance25(model)
+  if (req === 'seedance-2.5-or-2.6') return videoIsSeedance25(model) || videoIsSeedance26(model)
   return true
 }
 
 export const VIDEO_REQUIREMENT_LABEL: Record<VideoCaseRequirement, string> = {
   'seedance-2.5': '仅 Seedance 2.5 支持',
+  'seedance-2.5-or-2.6': '仅 Seedance 2.5 / 2.6 支持',
 }
 
 export function videoModelMaxResolutionLabel(model: string): string {

@@ -4,7 +4,8 @@ import {
   VIDEO_DRAFT_ID_PLACEHOLDER, VIDEO_KIND_ROLES,
   videoApplyFeatureEcho, videoAutoDurationChecks, videoAutoDurationRange, videoDraftFinalContent, videoExtractEcho, videoExtractFeatureEcho, videoFeatureChecks,
 } from './seedance-features.ts'
-import { VIDEO_CASE_DEFS, videoIsSeedance25, videoModelMaxResolution, videoModelMeetsRequirement } from './types.ts'
+import { VIDEO_CASE_DEFS, videoIsSeedance25, videoIsSeedance26, videoIsSeedance26Flash, videoModelMaxResolution, videoModelMeetsRequirement, videoSeedanceExpect, videoSeedanceView } from './types.ts'
+import { videoSameHistoryCase } from './batches.ts'
 import { videoCanRequery } from './retry.ts'
 
 const def = (id: string) => {
@@ -15,6 +16,59 @@ const def = (id: string) => {
 
 const probe = (w: number, h: number, duration: number) => ({ w, h, duration })
 
+describe('Seedance 2.6', () => {
+  const m26 = 'doubao-seedance-2-6-261215'
+  const flash = 'dreamina-seedance-2-6-flash-261215'
+
+  it('认 2-6 / 2.6 和日期快照，不认 2.5 或 2-60', () => {
+    assert.equal(videoIsSeedance26(m26), true)
+    assert.equal(videoIsSeedance26('doubao-seedance-2.6'), true)
+    assert.equal(videoIsSeedance26('dreamina-seedance-2-6'), true)
+    assert.equal(videoIsSeedance26(flash), true)
+    assert.equal(videoIsSeedance26('doubao-seedance-2-5'), false)
+    assert.equal(videoIsSeedance26('doubao-seedance-2-60'), false)
+    assert.equal(videoIsSeedance26Flash(flash), true)
+    assert.equal(videoIsSeedance26Flash(m26), false)
+  })
+
+  it('标准版最高 4K，flash 最高 1080p', () => {
+    assert.equal(videoModelMaxResolution(m26), 2160)
+    assert.equal(videoModelMaxResolution('dreamina-seedance-2-6-261215'), 2160)
+    assert.equal(videoModelMaxResolution(flash), 1080)
+  })
+
+  it('480p 与样片预期不支持，4K 与改发 720p 的能力正向', () => {
+    assert.equal(videoSeedanceExpect(def('res-480p'), m26), 'unsupported')
+    assert.equal(videoSeedanceExpect(def('draft-480p'), m26), 'unsupported')
+    assert.equal(videoSeedanceExpect(def('draft-final'), m26), 'unsupported')
+    assert.equal(videoSeedanceExpect(def('res-4k'), m26), 'success')
+    assert.equal(videoSeedanceExpect(def('res-4k'), flash), 'unsupported')
+    assert.equal(videoSeedanceExpect(def('res-480p'), 'doubao-seedance-2-0'), 'success')
+    for (const id of ['t2v-auto-duration', 'ref-image-audio', 'ref-video-edit', 'ref-video-extend', 'ref-audio-only', 'output-mov']) {
+      const view = videoSeedanceView(def(id), m26)
+      assert.equal(view.params.resolution, '720p', id)
+      assert.equal(videoSeedanceExpect(def(id), m26), 'success', id)
+      assert.equal(videoSeedanceView(def(id), 'doubao-seedance-2-5').params.resolution, '480p', id)
+    }
+    assert.equal(videoSeedanceView(def('res-480p'), m26).params.resolution, '480p')
+    assert.equal(videoSeedanceView(def('t2v-auto-duration'), m26).name, '智能时长 · 720p · 4:3')
+    assert.equal(videoSeedanceView(def('output-mov'), m26).name, '输出 mov · 720p · 4s')
+    for (const id of ['ref-image-audio', 'ref-video-edit', 'ref-video-extend', 'ref-audio-only', 'output-mov']) {
+      const desc = videoSeedanceView(def(id), m26).desc
+      assert.match(desc, /无 480p，改发 720p/, id)
+      assert.doesNotMatch(desc, /无 720p/, id)
+    }
+    const prev = { runId: 'b1', caseId: 't2v-auto-duration', caseName: '智能时长 · 480p · 4:3' }
+    const next = { runId: 'b1', caseId: 't2v-auto-duration', caseName: '智能时长 · 720p · 4:3' }
+    assert.equal(videoSameHistoryCase(prev, next), true)
+    assert.equal(videoSameHistoryCase(prev, { ...next, caseId: 'res-720p' }), false)
+    assert.equal(videoSameHistoryCase(
+      { runId: 'b1', caseName: '智能时长 · 480p · 4:3' },
+      { runId: 'b1', caseName: '智能时长 · 720p · 4:3' },
+    ), false)
+  })
+})
+
 describe('Seedance 2.5 能力门控', () => {
   it('只认 2-5 / 2.5，2.0 / fast / mini 都不算', () => {
     assert.equal(videoIsSeedance25('doubao-seedance-2-5'), true)
@@ -22,13 +76,22 @@ describe('Seedance 2.5 能力门控', () => {
     assert.equal(videoIsSeedance25('doubao-seedance-2-0'), false)
     assert.equal(videoIsSeedance25('doubao-seedance-2-0-fast-260128'), false)
     assert.equal(videoIsSeedance25('dreamina-seedance-2-0-mini-260615'), false)
+    assert.equal(videoIsSeedance25('doubao-seedance-2-6-261215'), false)
+    assert.equal(videoIsSeedance25('doubao-seedance-2.6'), false)
   })
 
-  it('样片 / 仅音频 / mov 要求 2.5，其余用例不设门槛', () => {
-    for (const id of ['draft-480p', 'draft-final', 'ref-audio-only', 'output-mov']) {
+  it('样片只要求 2.5；仅音频和 mov 是 2.5 或 2.6', () => {
+    for (const id of ['draft-480p', 'draft-final']) {
       assert.equal(def(id).requires, 'seedance-2.5', id)
       assert.equal(videoModelMeetsRequirement('doubao-seedance-2-0', def(id).requires), false, id)
       assert.equal(videoModelMeetsRequirement('doubao-seedance-2-5', def(id).requires), true, id)
+      assert.equal(videoModelMeetsRequirement('doubao-seedance-2-6-261215', def(id).requires), false, id)
+    }
+    for (const id of ['ref-audio-only', 'output-mov']) {
+      assert.equal(def(id).requires, 'seedance-2.5-or-2.6', id)
+      assert.equal(videoModelMeetsRequirement('doubao-seedance-2-0', def(id).requires), false, id)
+      assert.equal(videoModelMeetsRequirement('doubao-seedance-2-5', def(id).requires), true, id)
+      assert.equal(videoModelMeetsRequirement('dreamina-seedance-2-6-261215', def(id).requires), true, id)
     }
     for (const id of ['i2v-first', 'ref-video-edit', 'ref-video-extend', 't2v-auto-duration', 'ref-image-audio']) {
       assert.equal(def(id).requires, undefined, id)
@@ -185,11 +248,13 @@ describe('videoFeatureChecks', () => {
     assert.equal(drift.find(c => c.name === '样片复用（宽高比）')!.pass, false)
   })
 
-  it('编辑：2.5 严格比对参考视频的比例与时长，2.0 只记提示', () => {
+  it('编辑：2.5 与 2.6 严格比对参考视频的比例与时长，2.0 只记提示', () => {
     const targets = { refVideoW: 1280, refVideoH: 720, refVideoDuration: 5 }
     const off = probe(960, 960, 9)
     const strict = checksFor(targets, { kind: 'ref-video-edit', model: 'doubao-seedance-2-5', probe: off })
     assert.equal(strict.filter(c => !c.pass).length, 2)
+    const strict26 = checksFor(targets, { kind: 'ref-video-edit', model: 'doubao-seedance-2-6-261215', probe: off })
+    assert.equal(strict26.filter(c => !c.pass).length, 2)
     const loose = checksFor(targets, { kind: 'ref-video-edit', model: 'doubao-seedance-2-0', probe: off })
     assert.ok(loose.every(c => c.pass && c.info))
     const extend = checksFor(targets, { kind: 'ref-video-extend', model: 'doubao-seedance-2-5', probe: probe(854, 480, 4) })
@@ -198,9 +263,11 @@ describe('videoFeatureChecks', () => {
 })
 
 describe('duration = -1', () => {
-  it('范围按模型：2.0 系列 4~15s，2.5 为 4~30s', () => {
+  it('范围按模型：2.0 系列 4~15s，2.5 与 2.6 为 4~30s', () => {
     assert.deepEqual(videoAutoDurationRange('doubao-seedance-2-0-fast'), [4, 15])
     assert.deepEqual(videoAutoDurationRange('dreamina-seedance-2-5'), [4, 30])
+    assert.deepEqual(videoAutoDurationRange('dreamina-seedance-2-6-261215'), [4, 30])
+    assert.deepEqual(videoAutoDurationRange('doubao-seedance-2.6'), [4, 30])
   })
   it('回显在范围内且成片与回显一致才通过', () => {
     const ok = videoAutoDurationChecks('doubao-seedance-2-0', { duration: -1, echoDuration: 6 }, probe(864, 496, 6.04))

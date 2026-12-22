@@ -9,7 +9,7 @@ import { uniqueCopyName } from '../shared/channel-copy'
 import { encryptLlmApiKey, decryptLlmApiKey } from '../shared/api-key-crypto'
 import { fetchVideoObjectUrl, probeVideoMeta, vidAspectRatio, vidCheckRatio, vidCheckResolution, vidFormatDuration, videoIsRemoteHttpUrl } from '../shared/video-meta'
 import type { VideoProbeResult } from '../shared/video-meta'
-import { VIDEO_API_TYPE_LABEL, VIDEO_CASE_DEFS, VIDEO_MATERIAL_DEFS, VIDEO_REQUIREMENT_LABEL, VIDEO_RESOLUTION_HEIGHT, videoApiTypeOf, videoIsMaterialKind, videoModelMaxResolution, videoModelMaxResolutionLabel, videoModelMeetsRequirement, videoFmtTime } from './video-report/types'
+import { VIDEO_API_TYPE_LABEL, VIDEO_CASE_DEFS, VIDEO_MATERIAL_DEFS, VIDEO_REQUIREMENT_LABEL, videoApiTypeOf, videoIsMaterialKind, videoIsSeedance26, videoModelMaxResolutionLabel, videoModelMeetsRequirement, videoSeedanceExpect, videoSeedanceView, videoFmtTime } from './video-report/types'
 import type { VideoApiType, VideoCaseDef, VideoCaseKind, VideoCheck, VideoExpect, VideoRecord } from './video-report/types'
 import {
   OMNI_CASE_DEFS, OMNI_DEFAULT_MODEL, OMNI_DEFAULT_URLS, OMNI_MODEL_OPTIONS,
@@ -55,7 +55,7 @@ import type { KlingSession } from './video-report/kling-assets'
 import { videoClassify, videoScoreBucket, videoVerdict, videoWorkbenchExpect } from './video-report/summary'
 import { videoCanReprobe, videoCanRequery, videoHasUsableProbe, videoReprobeSrc, videoRetryAction, videoRetrySort, videoRetryTargets, videoRetryWithCleanup } from './video-report/retry'
 import { videoScheduleDeps } from './video-report/schedule'
-import { videoGroupBatches, videoTrimByBatch } from './video-report/batches'
+import { videoGroupBatches, videoSameHistoryCase, videoTrimByBatch } from './video-report/batches'
 import { VIDEO_KIND_ROLES, videoApplyFeatureEcho, videoExtractEcho, videoAutoDurationChecks, videoDraftFinalContent, videoExtractFeatureEcho, videoFeatureChecks } from './video-report/seedance-features'
 import type { VideoDraftRef, VideoRoleSpec } from './video-report/seedance-features'
 import type { VideoBatch } from './video-report/batches'
@@ -83,10 +83,12 @@ const VIDEO_MODEL_OPTIONS = [
   'doubao-seedance-2-0-fast',
   'doubao-seedance-2-0-mini',
   'doubao-seedance-2-5',
+  'doubao-seedance-2-6',
   'dreamina-seedance-2-0',
   'dreamina-seedance-2-0-fast',
   'dreamina-seedance-2-0-mini',
   'dreamina-seedance-2-5',
+  'dreamina-seedance-2-6',
 ].map(m => ({ value: m, label: m }))
 
 function videoDefaultModelFor(apiType: VideoApiType): string {
@@ -504,7 +506,7 @@ function videoBuildPlan(def: VideoCaseDef, model: string, prompt: string, urls: 
   }
 
   const body: Record<string, unknown> = { model, content }
-  for (const [k, v] of Object.entries(def.params)) {
+  for (const [k, v] of Object.entries(videoSeedanceView(def, model).params)) {
     if (v === undefined) continue
     body[k] = v
     targets[k] = v
@@ -757,12 +759,14 @@ function videoCapabilityHint(rec: Pick<VideoRecord, 'model' | 'apiType' | 'caseI
   if (videoApiTypeOf(rec.apiType) === 'kling') return klingCapabilityHint(rec.model, rec.caseId)
   if (videoApiTypeOf(rec.apiType) === 'happywan') return happywanCapabilityHint(rec.model)
   if (videoApiTypeOf(rec.apiType) === 'google-omni' && omniIs720OnlyModel(rec.model)) return '仅 720p'
-  const req = VIDEO_CASE_DEFS.find(d => d.id === rec.caseId)?.requires
-  if (req && !videoModelMeetsRequirement(rec.model, req)) return VIDEO_REQUIREMENT_LABEL[req]
+  const def = VIDEO_CASE_DEFS.find(d => d.id === rec.caseId)
+  if (def && !videoModelMeetsRequirement(rec.model, def.requires)) return VIDEO_REQUIREMENT_LABEL[def.requires!]
+  const res = def ? videoSeedanceView(def, rec.model).params.resolution : undefined
+  if (res && videoIsSeedance26(rec.model) && res.toLowerCase() === '480p') return '不支持 480p'
   return `最高 ${videoModelMaxResolutionLabel(rec.model)}`
 }
 
-/** 用例分辨率超出模型能力表、或模型不满足用例要求的能力（如样片仅 2.5）时按「预期不支持」判定；未知档位（500p）不参与 */
+/** 用例分辨率超出模型能力表、或模型不满足用例要求的能力（如样片仅 2.5、2.6 无 480p）时按「预期不支持」判定；未知档位（500p）不参与 */
 function videoExpectFor(def: VideoCaseDef, model: string, apiType: VideoApiType = 'seedance'): VideoExpect {
   if (def.expect === 'reject') return 'reject'
   if (apiType === 'google-omni') {
@@ -771,10 +775,7 @@ function videoExpectFor(def: VideoCaseDef, model: string, apiType: VideoApiType 
   if (apiType === 'minimax') return minimaxExpect(def, model)
   if (apiType === 'kling') return klingExpect(def, model)
   if (apiType === 'happywan') return happywanExpect(def, model)
-  if (!videoModelMeetsRequirement(model, def.requires)) return 'unsupported'
-  const h = def.params.resolution ? VIDEO_RESOLUTION_HEIGHT[def.params.resolution.toLowerCase()] : undefined
-  if (h && h > videoModelMaxResolution(model)) return 'unsupported'
-  return 'success'
+  return videoSeedanceExpect(def, model)
 }
 
 function videoBuildCases(testMaterials: boolean, apiType: VideoApiType = 'seedance', model = ''): VideoCase[] {
@@ -1452,7 +1453,7 @@ function VideoApiTestTool() {
 
   const persistRecord = async (rec: VideoRecord) => {
     const histRec: VideoRecord = videoRecordForHistory(rec)
-    const stale = historyRef.current.filter(r => r.runId === histRec.runId && r.caseName === histRec.caseName)
+    const stale = historyRef.current.filter(r => videoSameHistoryCase(r, histRec))
     const staleIds = new Set(stale.map(r => r.id))
     const next = videoTrimByBatch([histRec, ...historyRef.current.filter(r => !staleIds.has(r.id))])
     historyRef.current = next
@@ -3197,6 +3198,7 @@ function VideoApiTestTool() {
     const ch = channelsRef.current.find(x => x.id === activeChId)
     if (!ch) { toastShow('请先在「渠道管理」添加并选择渠道'); return }
     const m = model.trim() || videoDefaultModelFor(apiType)
+    const presented = apiType === 'seedance' ? videoSeedanceView(c.def, m) : null
     // 运行中途切到 Flash：列表重建被挡住时残留的隐藏用例仍可能被手动单跑，这里再拦一次
     if (apiType === 'kling' && klingFlashHides(c.id) && klingIsFlash(m)) { toastShow('精确 Flash 不支持此用例'); return }
     const apiKey = await decryptLlmApiKey(ch.apiKeyEnc)
@@ -3211,7 +3213,7 @@ function VideoApiTestTool() {
     const t0 = performance.now()
     const rec: VideoRecord = {
       id: videoUid(), runId: currentRunIdRef.current, time: Date.now(),
-      caseName: c.name, caseDesc: c.desc, channelName: ch.name, model: m, prompt: c.def.prompt ?? prompt,
+      caseName: presented?.name ?? c.name, caseDesc: presented?.desc ?? c.desc, channelName: ch.name, model: m, prompt: c.def.prompt ?? prompt,
       apiType, kind: c.kind, caseId: c.id, expect: videoExpectFor(c.def, m, apiType), testMaterials: apiType === 'seedance' && testMaterials, targets: {}, skippedRoles: [],
       status: 0, respHeaders: {}, reqId: '', sentPreview: '',
       ok: false, error: null, rawSnippet: '', taskId: null, taskStatus: null, pollCount: 0,
@@ -3478,6 +3480,7 @@ function VideoApiTestTool() {
 
   const renderCaseRow = (c: VideoCase, i: number) => {
     const m = model.trim() || videoDefaultModelFor(apiType)
+    const presented = apiType === 'seedance' ? videoSeedanceView(c.def, m) : { name: c.name, desc: c.desc, params: c.def.params }
     const built = apiType === 'google-omni'
       ? omniBuildPlan(c.def, m, prompt, urls, omniSessionRef.current.lastInteractionId)
       : apiType === 'minimax'
@@ -3495,7 +3498,7 @@ function VideoApiTestTool() {
     const expect = caseExpect(c)
     const statusColor = c.status === 'running' ? 'var(--accent)' : c.status === 'pass' ? 'var(--ok)' : c.status === 'fail' ? 'var(--err)' : c.status === 'error' ? 'var(--warn)' : 'transparent'
     return (
-      <div key={c.id} data-case-name={c.name} className="rounded-2xl overflow-hidden transition-all duration-150"
+      <div key={c.id} data-case-name={presented.name} className="rounded-2xl overflow-hidden transition-all duration-150"
         style={{ border: '1px solid var(--border)', borderLeft: `3px solid ${statusColor}`, background: 'var(--bg)', marginBottom: 10, boxShadow: c.status === 'running' ? '0 0 0 3px var(--accentSub)' : 'none' }}>
         <div className="flex items-center gap-3 px-4 py-3 cursor-pointer select-none hover:opacity-90" onClick={() => toggleExpand(c)}>
           <input type="checkbox" className="w-4 h-4 cursor-pointer flex-shrink-0" style={{ accentColor: 'var(--accent)' }} checked={c.selected}
@@ -3503,21 +3506,21 @@ function VideoApiTestTool() {
           <div className="w-6 h-6 rounded-lg flex items-center justify-center text-xs font-bold flex-shrink-0" style={{ background: 'var(--s1)', color: 'var(--t2)' }}>{i + 1}</div>
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 text-sm font-semibold flex-wrap" style={{ color: 'var(--text)' }}>
-              <span>{c.name}</span>
+              <span>{presented.name}</span>
               {c.kind.startsWith('material') && <Badge>素材</Badge>}
               {klingIsManagementKind(c.kind) && <Badge>管理</Badge>}
               {expect === 'reject' && <Badge color="warn">预期拒绝</Badge>}
               {expect === 'unsupported' && <Badge>预期不支持</Badge>}
               {expect === 'unverified' && <Badge color="warn">待核实</Badge>}
             </div>
-            <div className="text-[11px] truncate" style={{ color: 'var(--t3)' }}>{c.desc}</div>
+            <div className="text-[11px] truncate" style={{ color: 'var(--t3)' }}>{presented.desc}</div>
           </div>
           <div className="flex-shrink-0">{statusBadge(c)}</div>
           <span className="text-[10px] transition-transform duration-200 flex-shrink-0" style={{ color: 'var(--t3)', transform: c.expanded ? 'rotate(90deg)' : 'none' }}>▶</span>
         </div>
         {c.expanded && (
           <div className="px-4 pb-4 pt-3 border-t flex flex-col gap-3" style={{ borderColor: 'var(--border)', background: 'var(--s1)' }}>
-            <p className="text-xs" style={{ color: 'var(--t2)' }}>{c.desc}</p>
+            <p className="text-xs" style={{ color: 'var(--t2)' }}>{presented.desc}</p>
             {built.skipped.length > 0 && (
               <div className="rounded-xl px-3 py-2 text-xs" style={{ background: 'var(--accentSub)', color: 'var(--t2)' }}>
                 {built.skipped.join('；')}

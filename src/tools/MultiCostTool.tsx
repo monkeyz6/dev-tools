@@ -303,25 +303,41 @@ function defaultSeedanceState(): SeedanceState {
   return { regionId: region.id, modelId: model.id, tierId: model.tiers[0].id, hasVideo: false, tokens: '200000' }
 }
 
-function applySeedanceFill(s: SeedanceState, fill: SeedanceFill): SeedanceState {
-  let regionId = s.regionId
-  let region = SEEDANCE_PRODUCT.regions.find(r => r.id === regionId)!
-  let model: ModelDef | undefined
+function seedanceTierMatches(label: string, res: string): boolean {
+  const l = label.toLowerCase()
+  if (res === '4k') return l.includes('4k') || l.includes('uhd')
+  if (res === '1080p') return l.includes('1080') || l.includes('fhd')
+  if (res === '720p') return l.includes('720')
+  if (res === '480p') return l.includes('480')
+  return l.includes(res)
+}
+
+/** 精确 id 优先。2.6 的日期快照和点号写法对上同一条价目，dreamina 进海外、doubao 进国内 */
+function findSeedanceModel(modelId: string | undefined): { regionId: string; model: ModelDef } | null {
+  if (!modelId) return null
   for (const r of SEEDANCE_PRODUCT.regions) {
-    const m = r.models.find(mm => mm.id === fill.modelId)
-    if (m) { region = r; regionId = r.id; model = m; break }
+    const exact = r.models.find(m => m.id === modelId)
+    if (exact) return { regionId: r.id, model: exact }
   }
-  if (!model) model = region.models[0]
+  if (!/seedance-2-6(?!\d)/i.test(modelId)) return null
+  const prefer = /dreamina/i.test(modelId) ? 'us' : /doubao/i.test(modelId) ? 'cn' : null
+  const regions = prefer ? SEEDANCE_PRODUCT.regions.filter(r => r.id === prefer) : SEEDANCE_PRODUCT.regions
+  for (const r of regions) {
+    const model = r.models.find(m => /seedance-2-6(?!\d)/i.test(m.id))
+    if (model) return { regionId: r.id, model }
+  }
+  return null
+}
+
+function applySeedanceFill(s: SeedanceState, fill: SeedanceFill): SeedanceState {
+  const hit = findSeedanceModel(fill.modelId)
+  const regionId = hit?.regionId ?? s.regionId
+  const region = SEEDANCE_PRODUCT.regions.find(r => r.id === regionId)!
+  const model = hit?.model ?? region.models[0]
   let tierId = model.tiers[0].id
   if (fill.resolution) {
-    const res = fill.resolution
-    const match = model.tiers.find(t => {
-      const l = t.label.toLowerCase()
-      if (res === '4k') return l.includes('4k') || l.includes('uhd')
-      if (res === '1080p') return l.includes('1080') || l.includes('fhd')
-      return l.includes('480') || l.includes('720') || l.includes('hd')
-    })
-    if (match) tierId = match.id
+    const match = model.tiers.find(t => seedanceTierMatches(t.label, fill.resolution!))
+    tierId = match ? match.id : ''
   }
   return {
     regionId,
@@ -350,7 +366,7 @@ function SeedancePanel({ state, setState, rate, parseSummary, parseSource }: {
   const result: ResultData = useMemo(() => {
     const tokens = Math.max(num(state.tokens), 0)
     if (!model) return blankWarn(SEEDANCE_PRODUCT, `模型 ${state.modelId} 无定价`)
-    if (!tier) return blankWarn(SEEDANCE_PRODUCT, '所选分辨率档位不在该模型支持范围内')
+    if (!tier) return blankWarn(SEEDANCE_PRODUCT, '当前分辨率不在该模型支持范围内')
     const unit = state.hasVideo ? tier.priceYes : tier.priceNo
     if (unit == null) return blankWarn(SEEDANCE_PRODUCT, '该档位在当前输入类型下无定价')
     const amountBase = (tokens / 1_000_000) * unit

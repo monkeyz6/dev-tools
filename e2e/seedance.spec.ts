@@ -81,4 +81,26 @@ test.describe('Seedance 计费', () => {
     await selectOption(page, '输入是否包含视频', '是')
     await expect(page.getByText('单价').locator('xpath=..')).toContainText('$7')
   })
+
+  test('2.6 没有 480p，720p 与 1080p 按官方分档计价', async ({ page }) => {
+    await goto(page, /Seedance 计费/)
+    await selectOption(page, '模型变体', 'doubao-seedance-2.6')
+    await expect(selectByLabel(page, '输出分辨率')).toHaveText('720p')
+    await selectByLabel(page, '输出分辨率').click()
+    await expect(page.getByRole('button', { name: '480p', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '1080p', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '4K', exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+
+    await inputByLabel(page, 'Token 数量').fill('1000000')
+    await expect(page.getByText('单价').locator('xpath=..')).toContainText('¥70')
+    await selectOption(page, '输入是否包含视频', '是')
+    await expect(page.getByText('单价').locator('xpath=..')).toContainText('¥42')
+
+    await page.getByRole('button', { name: '海外', exact: true }).click()
+    await selectOption(page, '模型变体', 'dreamina-seedance-2-6-261215')
+    await selectOption(page, '输出分辨率', '1080p')
+    await selectOption(page, '输入是否包含视频', '否')
+    await expect(page.getByText('单价').locator('xpath=..')).toContainText('$12.8')
+  })
 })

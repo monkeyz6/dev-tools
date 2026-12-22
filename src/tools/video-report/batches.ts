@@ -90,6 +90,16 @@ export function videoGroupBatches(records: VideoRecord[]): VideoBatch[] {
   return batches.sort((a, b) => b.endAt - a.endAt)
 }
 
+/** 同一批里的同一条用例。有 caseId 时按它顶掉，这样 2.6 把展示名从 480p 改成 720p 后补跑仍能盖住旧记录。没有 caseId 的旧记录继续按名字。 */
+export function videoSameHistoryCase(
+  a: Pick<VideoRecord, 'runId' | 'caseId' | 'caseName'>,
+  b: Pick<VideoRecord, 'runId' | 'caseId' | 'caseName'>,
+): boolean {
+  if (!a.runId || a.runId !== b.runId) return false
+  if (a.caseId && b.caseId) return a.caseId === b.caseId
+  return a.caseName === b.caseName
+}
+
 export function videoTrimByBatch(records: VideoRecord[], maxBatches = VIDEO_HIST_MAX_BATCHES): VideoRecord[] {
   const batches = videoGroupBatches(records)
   if (batches.length <= maxBatches) return [...records].sort((a, b) => b.time - a.time)

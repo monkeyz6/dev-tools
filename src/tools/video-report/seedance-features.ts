@@ -1,5 +1,5 @@
 import type { VideoCaseKind, VideoCheck, VideoProbeMeta } from './types.ts'
-import { videoIsSeedance25 } from './types.ts'
+import { videoIsSeedance25, videoIsSeedance26 } from './types.ts'
 
 export type VideoMediaRole = 'firstFrame' | 'lastFrame' | 'refImage' | 'refVideo' | 'refAudio'
 
@@ -41,9 +41,9 @@ export function videoDraftFinalContent(draftTaskId: string | null): Record<strin
   return [{ type: 'draft_task', draft_task: { id: draftTaskId || VIDEO_DRAFT_ID_PLACEHOLDER } }]
 }
 
-/** duration=-1 时模型自选时长的有效范围（官方参数表） */
+/** duration=-1 时模型自选时长的有效范围（官方参数表）。2.5 与 2.6 是 4~30 秒，2.0 系列是 4~15 秒 */
 export function videoAutoDurationRange(model: string): [number, number] {
-  return videoIsSeedance25(model) ? [4, 30] : [4, 15]
+  return videoIsSeedance25(model) || videoIsSeedance26(model) ? [4, 30] : [4, 15]
 }
 
 /**
@@ -189,9 +189,9 @@ export function videoFeatureChecks({ model, kind, targets, probe }: VideoFeature
   }
 
   if ((kind === 'ref-video-edit' || kind === 'ref-video-extend') && probe) {
-    // 2.5 官方写明编辑 / 延长保持所选视频的宽高比（编辑还保持时长，可能短约 0.4s）；
+    // 2.5 / 2.6 官方写明编辑 / 延长保持所选视频的宽高比（编辑还保持时长，可能短约 0.4s）；
     // 2.0 系列编辑 / 延长可指定比例、-1 时在 [4,15] 内自选时长，不保证与原视频一致，只记提示
-    const strict = videoIsSeedance25(model)
+    const strict = videoIsSeedance25(model) || videoIsSeedance26(model)
     const rw = targets.refVideoW
     const rh = targets.refVideoH
     if (typeof rw === 'number' && typeof rh === 'number' && rw > 0 && rh > 0) {
