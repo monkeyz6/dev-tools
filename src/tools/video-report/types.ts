@@ -47,6 +47,7 @@ export type VideoCaseKind =
   | 'context-ir'
   | 'regen-task'
   | 'regen-video'
+  | 'task-cancel'
 
 /** 期望结果：success 出片；reject 网关/审核应拒绝；unsupported 由模型能力表推断、运行时才会标上；unverified 照发但不进通过率 */
 export type VideoExpect = 'success' | 'reject' | 'unsupported' | 'unverified'

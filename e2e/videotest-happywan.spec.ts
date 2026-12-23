@@ -22,6 +22,7 @@ const HAPPYWAN_CASES = [
   '视频延长 · 720P',
   '输出 mov · 480P · 16:9 · 4s',
   '4K · HDR · 16:9 · 4s',
+  '取消任务 · 480P · 2s',
   '拒绝 · 时长 1 秒',
   '拒绝 · 分辨率 8K',
   '拒绝 · 首帧混参考图',
@@ -238,4 +239,59 @@ test('HappyWan mock：ainowork 走 /qwen，时长 1 秒已拒绝，8K 出片算�
   expect(posts[2].body.parameters.resolution).toBe('8K')
   expect(queries.some(u => u.includes('/qwen/api/v1/tasks/ebf47e56-5861-4e20-a9e7-6045dbc60736'))).toBeTruthy()
   expect(queries.length).toBe(2)
+})
+
+test('取消任务：受理或已不在 PENDING 都通过，404 未通过，503 请求异常', async ({ page }) => {
+  test.setTimeout(60_000)
+  const taskId = 'ebf47e56-5861-4e20-a9e7-6045dbc60736'
+  const name = '取消任务 · 480P · 2s'
+  const calls: { method: string; path: string; body: string | null; auth: string }[] = []
+  let cancel = { status: 200, body: '{"request_id":"req-cancel"}' }
+
+  await page.route(url => /video-synthesis|\/api\/v1\/tasks\//.test(String(url)), async route => {
+    const req = route.request()
+    if (req.method() === 'OPTIONS') { await route.fulfill({ status: 204, headers: CORS }); return }
+    const path = new URL(req.url()).pathname
+    calls.push({ method: req.method(), path, body: req.postData(), auth: req.headers().authorization || '' })
+    if (path.endsWith('/cancel')) { await fulfillCors(route, cancel); return }
+    await fulfillCors(route, {
+      status: 200,
+      body: JSON.stringify({ request_id: 'req', output: { task_id: taskId, task_status: req.method() === 'GET' ? 'CANCELED' : 'PENDING' } }),
+    })
+  })
+
+  await page.goto('/tools/videotest')
+  await setupChannel(page, 'https://api.ainowork.ai')
+  await selectOption(page, '接口类型', 'HappyWan')
+  const row = page.locator(`[data-case-name="${name}"]`)
+
+  await runNamedCase(page, name)
+  await expect(row).toContainText('✓ 通过', { timeout: 15_000 })
+  await expect(row).toContainText('/qwen/api/v1/tasks/{task_id}/cancel')
+  // 创建后紧跟取消，之前没有查询
+  expect(calls.map(c => c.method)).toEqual(['POST', 'POST', 'GET'])
+  expect(calls[1].path).toBe(`/qwen/api/v1/tasks/${taskId}/cancel`)
+  expect(calls[1].body).toBeNull()
+  expect(calls[1].auth).toContain('Bearer ')
+
+  calls.length = 0
+  cancel = {
+    status: 400,
+    body: JSON.stringify({ request_id: 'r', code: 'UnsupportedOperation', message: 'Failed to cancel the task, please confirm if the task is in PENDING status.' }),
+  }
+  await runNamedCase(page, name)
+  await expect(row).toContainText('任务已不在 PENDING ·', { timeout: 15_000 })
+  await expect(row).toContainText('✓ 通过')
+  expect(calls.length).toBe(2)
+
+  cancel = { status: 404, body: '{"error":{"message":"Invalid URL"}}' }
+  await runNamedCase(page, name)
+  await expect(row).toContainText('没有取消接口', { timeout: 15_000 })
+  await expect(row).not.toContainText('✓ 通过')
+
+  cancel = { status: 503, body: '{"message":"busy"}' }
+  await runNamedCase(page, name)
+  await expect(row).toContainText('HTTP 503 无法判断', { timeout: 15_000 })
+  await expect(row).not.toContainText('✓ 通过')
+  await expect(row.getByRole('button', { name: '↻ 重试查询' })).toHaveCount(0)
 })

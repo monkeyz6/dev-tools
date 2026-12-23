@@ -5,7 +5,7 @@ import type { VideoRecord } from './types.ts'
 import {
   HAPPYWAN_CASE_DEFS, HAPPYWAN_CREATE_ENDPOINT, HAPPYWAN_DEFAULT_MODEL,
   happywanAssembleChecks, happywanBuildChecks, happywanBuildPlan, happywanCapabilityHint, happywanCaseDefsFor, happywanExpect,
-  HAPPYWAN_VIDEO_HOST, happywanExtract, happywanFormatError, happywanIsTerminal, happywanNormalizeStatus, happywanPixelVerdict, happywanQueryEndpoint, happywanTaskIdOk, happywanVideoHostVerdict,
+  happywanCancelEndpoint, happywanCancelVerdict, HAPPYWAN_VIDEO_HOST, happywanExtract, happywanFormatError, happywanIsTerminal, happywanNormalizeStatus, happywanPixelVerdict, happywanQueryEndpoint, happywanTaskIdOk, happywanVideoHostVerdict,
   videoHappyWanFamily, videoHappyWanPath, videoHappyWanUrl, videoIsHappyWanPreset, videoLooksLikeHappyWanModel,
 } from './happywan.ts'
 
@@ -71,7 +71,7 @@ describe('happywan 模型与用例', () => {
     assert.equal(videoLooksLikeHappyWanModel('vendor/happywan-prime'), true)
     assert.equal(videoApiTypeOf('happywan'), 'happywan')
     assert.equal(videoApiTypeOf(undefined), 'seedance')
-    assert.equal(HAPPYWAN_CASE_DEFS.length, 18)
+    assert.equal(HAPPYWAN_CASE_DEFS.length, 19)
     assert.equal(HAPPYWAN_CASE_DEFS.filter(d => d.expect === 'reject').length, 5)
   })
 })
@@ -361,5 +361,54 @@ describe('happywanAssembleChecks', () => {
     assert.equal(leaked.find(c => c.name === '预期不支持')?.info, true)
     assert.equal(leaked.find(c => c.name === '动态范围回显')?.pass, true)
     assert.equal(leaked.find(c => c.name === '分辨率')?.pass, true)
+  })
+})
+
+describe('取消任务', () => {
+  const unsupported = JSON.stringify({
+    request_id: 'r1', code: 'UnsupportedOperation',
+    message: 'Failed to cancel the task, please confirm if the task is in PENDING status.',
+  })
+
+  it('取消地址跟随 /qwen 前缀规则，创建请求用最低档', () => {
+    assert.equal(videoHappyWanUrl('https://hk.ainowork.ai', happywanCancelEndpoint('t1')), 'https://hk.ainowork.ai/qwen/api/v1/tasks/t1/cancel')
+    assert.equal(videoHappyWanUrl('https://ws.cn-beijing.maas.aliyuncs.com', happywanCancelEndpoint('t1')), 'https://ws.cn-beijing.maas.aliyuncs.com/api/v1/tasks/t1/cancel')
+    const { plan, missing } = happywanBuildPlan(def('happywan:cancel'), 'happywan', '海浪', urls)
+    assert.equal(missing, null)
+    assert.deepEqual(plan.body.parameters, { reference_task_type: 'auto', resolution: '480P', ratio: '16:9', duration: 2, audio: false })
+  })
+
+  it('受理取消，或 400 UnsupportedOperation，都说明接口存在', () => {
+    assert.equal(happywanCancelVerdict(200, '{"request_id":"r1"}').level, 'supported')
+    assert.equal(happywanCancelVerdict(200, '{"code":"success","data":{"request_id":"r1"}}').level, 'supported')
+    assert.equal(happywanCancelVerdict(400, unsupported).level, 'supported')
+  })
+
+  it('404 / 405、首页兜底、空体和改写过的错误码都算没有官方接口', () => {
+    for (const status of [404, 405]) assert.match(happywanCancelVerdict(status, '').actual, /没有取消接口/)
+    const bad: [number, string][] = [
+      [404, unsupported], [200, '<!doctype html><html></html>'], [200, ''], [200, '{}'],
+      [200, '{"request_id":"r1","code":"InvalidParameter"}'],
+      [400, '{"error":{"message":"bad"}}'], [400, '{"code":"InvalidParameter","message":"x"}'], [422, unsupported],
+    ]
+    for (const [status, body] of bad) assert.equal(happywanCancelVerdict(status, body).level, 'missing', `${status} ${body}`)
+  })
+
+  it('鉴权、限流、5xx 和没响应无法判断', () => {
+    for (const status of [0, 401, 403, 408, 429, 500, 503]) {
+      assert.equal(happywanCancelVerdict(status, unsupported).level, 'inconclusive', String(status))
+    }
+  })
+
+  it('只核对创建、任务 id 和取消接口，取消后状态只作 info', () => {
+    const checks = happywanAssembleChecks(rec({
+      kind: 'task-cancel', status: 400, taskStatus: 'running', videoUrl: null, probe: null,
+      targets: { createStatus: 200, cancelLevel: 'supported', cancelActual: 'HTTP 400 接口存在', cancelAfter: 'running' },
+    }))
+    assert.deepEqual(checks.map(c => c.name), ['请求成功', '任务 id', '取消接口', '取消后状态'])
+    assert.ok(checks.every(c => c.pass))
+    assert.equal(checks[3].info, true)
+    const noTask = happywanAssembleChecks(rec({ kind: 'task-cancel', status: 500, taskId: null }))
+    assert.deepEqual(noTask.map(c => [c.name, c.pass]), [['请求成功', false], ['取消接口', false]])
   })
 })

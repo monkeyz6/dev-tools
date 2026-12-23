@@ -66,6 +66,18 @@ describe('videoBuildReportSummary 能力矩阵归类', () => {
     assert.equal(row.passedCases, 0)
   })
 
+  it('取消接口单独成一行能力', () => {
+    const records = [rec([pass('请求成功'), pass('任务 id'), fail('取消接口')], { kind: 'task-cancel', apiType: 'happywan', expect: 'success' })]
+    const row = capRow(records, 'cancel')
+    assert.equal(row?.label, '取消任务')
+    assert.equal(row?.level, 'fail')
+    assert.equal(capRow(records, 'task'), undefined)
+    const badId = [rec([pass('请求成功'), fail('任务 id'), pass('取消接口')], { kind: 'task-cancel', apiType: 'happywan', expect: 'success' })]
+    assert.equal(capRow(badId, 'task')?.level, 'fail')
+    const errored = [rec([pass('请求成功'), fail('取消接口')], { kind: 'task-cancel', apiType: 'happywan', expect: 'success', ok: false })]
+    assert.equal(capRow(errored, 'cancel'), undefined)
+  })
+
   it('素材登记的素材前缀校验仍归 material', () => {
     const records = [rec([pass('素材登记'), pass('素材 Action')], { kind: 'material-assets', expect: 'success' })]
     const summary = videoBuildReportSummary(records)

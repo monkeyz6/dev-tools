@@ -24,7 +24,7 @@ function videoTaskFailed(st: string) {
  * （succeeded 但没拿到 video_url 也算——可能是响应被截断，再查一次）。
  */
 export function videoCanRequery(rec: Pick<VideoRecord, 'taskId' | 'taskStatus' | 'kind' | 'videoUrl'> & { targets?: VideoRecord['targets'] }): boolean {
-  if (!rec.taskId || videoIsMaterialKind(rec.kind) || klingIsManagementKind(rec.kind)) return false
+  if (!rec.taskId || videoIsMaterialKind(rec.kind) || klingIsManagementKind(rec.kind) || rec.kind === 'task-cancel') return false
   const st = rec.taskStatus || ''
   if (videoTaskFailed(st)) return false
   if (rec.kind === 'context-ir' && videoTaskSucceeded(st)) {
@@ -52,7 +52,7 @@ export function videoHasUsableProbe(rec: Pick<VideoRecord, 'probe'>): boolean {
  * 只重探 / 重算校验，不重提任务。已通过的不再打扰。
  */
 export function videoCanReprobe(rec: Pick<VideoRecord, 'videoUrl' | 'probe' | 'kind' | 'targets' | 'ok' | 'checks'>): boolean {
-  if (videoIsMaterialKind(rec.kind) || klingIsManagementKind(rec.kind)) return false
+  if (videoIsMaterialKind(rec.kind) || klingIsManagementKind(rec.kind) || rec.kind === 'task-cancel') return false
   const src = videoReprobeSrc(rec)
   const probed = videoHasUsableProbe(rec)
   if (!src && !probed) return false

@@ -26,10 +26,11 @@ export function videoWorkbenchExpect(hasResult: boolean, stored: VideoExpect | u
   return live
 }
 
-const VIDEO_CAPABILITY_ORDER = ['request', 'task', 'prompt', 'taskType', 'videoUrl', 'officialHost', 'probe', 'resolution', 'duration', 'ratio', 'audio', 'echo', 'watermark', 'usage', 'external', 'taskList', 'lastFrame', 'draft', 'reject', 'passthrough', 'material', 'voice', 'element', 'resource', 'bill', 'assetList', 'cleanup'] as const
+const VIDEO_CAPABILITY_ORDER = ['request', 'task', 'cancel', 'prompt', 'taskType', 'videoUrl', 'officialHost', 'probe', 'resolution', 'duration', 'ratio', 'audio', 'echo', 'watermark', 'usage', 'external', 'taskList', 'lastFrame', 'draft', 'reject', 'passthrough', 'material', 'voice', 'element', 'resource', 'bill', 'assetList', 'cleanup'] as const
 const VIDEO_CAPABILITY_LABEL: Record<string, string> = {
   request: '接口连通',
   task: '任务成功',
+  cancel: '取消任务',
   prompt: '增强提示词',
   taskType: '任务类型',
   videoUrl: '返回视频地址',
@@ -60,6 +61,7 @@ const VIDEO_CAPABILITY_LABEL: Record<string, string> = {
 function videoCapabilityKey(rawName: string): string | null {
   if (rawName.startsWith('请求成功') || rawName.startsWith('OpenAPI')) return 'request'
   if (rawName === '任务状态' || rawName === '任务 id') return 'task'
+  if (rawName === '取消接口') return 'cancel'
   if (rawName === '增强提示词') return 'prompt'
   if (rawName === '任务类型') return 'taskType'
   if (rawName === '视频地址') return 'videoUrl'
@@ -202,6 +204,8 @@ export function videoBuildReportSummary(records: VideoRecord[]): VideoReportSumm
       if (c.info) continue
       const key = videoCapabilityKey(c.name)
       if (!key) continue
+      // 取消用例：任务 id 合格不等于任务成功；请求异常时判断不了接口在不在，不能算不支持
+      if (r.kind === 'task-cancel' && ((key === 'task' && c.pass) || (key === 'cancel' && !r.ok))) continue
       const prev = seen.get(key)
       const pass = (prev ? prev.pass : true) && c.pass
       const failText = key === 'request'

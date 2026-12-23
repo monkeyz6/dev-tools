@@ -39,7 +39,7 @@ import {
 } from './video-report/kling'
 import {
   HAPPYWAN_DEFAULT_MODEL, HAPPYWAN_MODEL_OPTIONS,
-  happywanAssembleChecks, happywanBuildPlan, happywanCapabilityHint, happywanCaseDefsFor, happywanCreateHeaders, happywanExpect,
+  happywanAssembleChecks, happywanBuildPlan, happywanCancelEndpoint, happywanCancelVerdict, happywanCapabilityHint, happywanCaseDefsFor, happywanCreateHeaders, happywanExpect,
   happywanExtract, happywanFormatError, happywanIsTerminal, happywanQueryEndpoint,
   videoHappyWanPath, videoHappyWanUrl, videoIsHappyWanPreset, videoLooksLikeHappyWanModel,
 } from './video-report/happywan'
@@ -2152,6 +2152,60 @@ function VideoApiTestTool() {
     rec.checks = videoBuildChecks(rec)
   }
 
+  /** 拿到任务 id 后立刻取消。只判接口在不在；停止批量时取消照发，少留一个计费任务。 */
+  const runHappyWanCancel = async (ch: VideoChannel, apiKey: string, rec: VideoRecord) => {
+    const taskId = rec.taskId || ''
+    const headers = { Authorization: `Bearer ${apiKey}` }
+    rec.targets.createStatus = rec.status
+    let text = ''
+    let failure = ''
+    // 先清掉创建响应，取消没回来时不能拿创建的状态和正文充数
+    rec.status = 0
+    rec.respHeaders = {}
+    rec.rawSnippet = ''
+    try {
+      const resp = await videoFetch(videoHappyWanUrl(ch.baseUrl, happywanCancelEndpoint(taskId)), VIDEO_REQUEST_TIMEOUT_MS, { method: 'POST', headers })
+      rec.status = resp.status
+      rec.respHeaders = Object.fromEntries(resp.headers.entries())
+      text = await resp.text()
+      rec.rawSnippet = videoFormatBody(text)
+      const cancelReqId = rec.respHeaders['x-oneapi-request-id'] || rec.respHeaders['x-request-id'] || happywanExtract(videoParseJson(text)).requestId
+      if (cancelReqId) rec.reqId = cancelReqId
+    } catch (e: any) {
+      rec.status = 0
+      failure = e?.name === 'AbortError' ? `取消请求超时（${VIDEO_REQUEST_TIMEOUT_MS / 1000}s）` : `取消请求失败：${e?.message || String(e)}`
+    }
+    const verdict = failure ? { level: 'inconclusive' as const, actual: failure } : happywanCancelVerdict(rec.status, text)
+    rec.targets.cancelLevel = verdict.level
+    rec.targets.cancelActual = verdict.actual
+    rec.pollLog.push({ at: Date.now(), status: `取消：${verdict.actual}` })
+    rec.ok = verdict.level !== 'inconclusive'
+    rec.error = rec.ok ? null : verdict.actual
+
+    if (verdict.level === 'supported' && rec.status < 300) {
+      let after = ''
+      for (let i = 0; i < 3 && !stopRef.current; i++) {
+        if (i > 0) {
+          await sleep(VIDEO_POLL_MS)
+          if (stopRef.current) break
+        }
+        rec.pollCount += 1
+        try {
+          const q = await videoFetch(videoHappyWanUrl(ch.baseUrl, happywanQueryEndpoint(taskId)), VIDEO_REQUEST_TIMEOUT_MS, { headers })
+          const st = happywanExtract(videoParseJson(await q.text())).status
+          after = st || `查询 HTTP ${q.status}，没有任务状态`
+          if (st) rec.taskStatus = st
+        } catch (e: any) {
+          after = `查询失败：${e?.message || String(e)}`
+        }
+        rec.pollLog.push({ at: Date.now(), status: after })
+        if (happywanIsTerminal(rec.taskStatus)) break
+      }
+      if (after) rec.targets.cancelAfter = rec.taskStatus === 'cancelled' ? after : `${after}（已受理取消，但没查到 cancelled）`
+    }
+    rec.checks = videoBuildChecks(rec)
+  }
+
   const runHappyWan = async (c: VideoCase, ch: VideoChannel, apiKey: string, rec: VideoRecord) => {
     const built = happywanBuildPlan(c.def, model.trim() || HAPPYWAN_DEFAULT_MODEL, prompt, urlsRef.current)
     if (built.missing) {
@@ -2185,6 +2239,10 @@ function VideoApiTestTool() {
     rec.taskId = echo.taskId
     rec.taskStatus = echo.status || 'pending'
     rec.pollLog.push({ at: Date.now(), status: rec.taskStatus })
+    if (c.kind === 'task-cancel') {
+      await runHappyWanCancel(ch, apiKey, rec)
+      return
+    }
     if (happywanIsTerminal(rec.taskStatus) && rec.taskStatus !== 'succeeded') {
       rec.ok = false
       rec.error = happywanFormatError(echo) || '任务失败'
@@ -3540,6 +3598,11 @@ function VideoApiTestTool() {
                 </div>
               </div>
               <div className="text-[11px] font-mono mb-1.5" style={{ color: 'var(--t3)' }}>{built.plan.method} {videoCasePreviewPath(apiType, channels.find(x => x.id === activeChId)?.baseUrl ?? '', built.plan.endpoint)}</div>
+              {c.kind === 'task-cancel' && (
+                <div className="text-[11px] font-mono mb-1.5" style={{ color: 'var(--t3)' }}>
+                  随后 POST {videoHappyWanPath(channels.find(x => x.id === activeChId)?.baseUrl ?? '', '/api/v1/tasks/')}{'{task_id}/cancel'}（无请求体）
+                </div>
+              )}
               <CustomTextarea value={preview} mono rows={Math.min(16, preview.split('\n').length + 1)}
                 onChange={v => { c.editedPreview = v; setCases([...cases]) }} />
             </div>

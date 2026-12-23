@@ -201,7 +201,7 @@ function VideoReportView({ records, renderDetail, rootRef }: {
                       {row.totalChecks > 0 && row.status !== 'error' && row.status !== 'unverified' && row.expect === 'success' ? ` ${row.passedChecks}/${row.totalChecks}` : ''}
                     </Pill>
                   </td>
-                  <td className="px-4 py-3 font-mono text-right tabular-nums" style={{ color: (row.httpStatus >= 200 && row.httpStatus < 300) || (row.expect !== 'success' && row.status === 'pass') ? 'var(--t2)' : 'var(--err)', ...num }}>{row.httpStatus || 'ERR'}</td>
+                  <td className="px-4 py-3 font-mono text-right tabular-nums" style={{ color: (row.httpStatus >= 200 && row.httpStatus < 300) || row.status === 'pass' ? 'var(--t2)' : 'var(--err)', ...num }}>{row.httpStatus || 'ERR'}</td>
                   <td className="px-4 py-3 font-mono whitespace-nowrap" style={{ color: 'var(--t2)', ...num }}>{row.sizeText}</td>
                   <td className="px-4 py-3 font-mono text-right tabular-nums whitespace-nowrap" style={{ color: 'var(--t2)', ...num }}>{row.durationMs} ms</td>
                   <td className="px-4 py-3 text-[11.5px] break-all" style={{ color: row.status === 'unverified' ? 'var(--t2)' : row.issue ? 'var(--err)' : 'var(--t3)', borderBottom: line }}>{row.issue || '—'}</td>

@@ -77,6 +77,7 @@ const HAPPYWAN_SPEC: Record<string, HappyWanSpec> = {
   'happywan:extend': { media: ['reference_video'], promptExtend: true },
   'happywan:t2v-mov': { taskType: 'auto', media: [] },
   'happywan:t2v-4k-hdr': { taskType: 'auto', media: [], dynamicRange: 'hdr' },
+  'happywan:cancel': { taskType: 'auto', media: [] },
   'happywan:reject-duration': { taskType: 'auto', media: [] },
   'happywan:reject-8k': { taskType: 'auto', media: [] },
   'happywan:reject-mix': { taskType: 'auto', media: ['first_frame', 'reference_image'] },
@@ -155,6 +156,11 @@ export const HAPPYWAN_CASE_DEFS: VideoCaseDef[] = [
     params: { resolution: '4K', ratio: '16:9', duration: 4 },
   },
   {
+    id: 'happywan:cancel', name: '取消任务 · 480P · 2s', kind: 'task-cancel', expect: 'success',
+    desc: '提交文生后立即 POST /api/v1/tasks/{task_id}/cancel，只核对取消接口存在。受理取消，或 400 UnsupportedOperation（任务已不在 PENDING）都算通过。没取消成时任务会照常生成并计费',
+    params: { resolution: '480P', ratio: '16:9', duration: 2, generate_audio: false },
+  },
+  {
     id: 'happywan:reject-duration', name: '拒绝 · 时长 1 秒', kind: 't2v', expect: 'reject',
     desc: 'duration=1。合法值是 -1 或 2–45。应被拒绝且不出片',
     params: { resolution: '480P', ratio: '16:9', duration: 1 },
@@ -216,6 +222,11 @@ export function happywanTaskIdOk(id: string | null | undefined): boolean {
 
 export function happywanQueryEndpoint(taskId: string): string {
   return `/api/v1/tasks/${encodeURIComponent(taskId)}`
+}
+
+/** 官方取消接口：POST，只带 Authorization，没有请求体。只能取消 PENDING 的任务。 */
+export function happywanCancelEndpoint(taskId: string): string {
+  return `${happywanQueryEndpoint(taskId)}/cancel`
 }
 
 /** 整段 baseUrl 里出现 oinone 或 ainowork（忽略大小写）才走网关的 /qwen 前缀。 */
@@ -468,6 +479,38 @@ export function happywanExtract(json: any): HappyWanEcho {
     fps: happywanNumber(usage?.fps),
     videoCount: happywanNumber(usage?.video_count),
   }
+}
+
+/**
+ * 只判取消接口在不在，不判任务有没有真的被取消：任务常常一提交就离开 PENDING，
+ * 官方此时回 400 UnsupportedOperation，同样说明接口存在。
+ * missing：没有接口或响应不符合官方形状；inconclusive：鉴权 / 限流 / 5xx / 没响应，判断不了。
+ */
+export function happywanCancelVerdict(status: number, bodyText: string): { level: 'supported' | 'missing' | 'inconclusive'; actual: string } {
+  let json: any = null
+  try { json = JSON.parse(bodyText) } catch { /* 网关首页兜底是 HTML */ }
+  const layers = happywanLayers(json)
+  const echo = happywanExtract(json)
+  const requestId = layers.map(layer => happywanText(layer.request_id)).find(Boolean) ?? null
+  // 网关包装的成功码（success / 200）不是错误码
+  const code = [echo.code, ...layers.map(layer => happywanText(layer.code))]
+    .find(c => c && !/^(success|ok|0|200)$/i.test(c)) ?? null
+  const detail = [code, echo.message].filter(Boolean).join(' ') || (json ? '' : bodyText.trim() ? '响应不是 JSON' : '响应体为空')
+  const http = status ? `HTTP ${status}` : '无响应'
+  const withDetail = (text: string) => {
+    const full = detail ? `${text} · ${detail}` : text
+    return full.length > 200 ? full.slice(0, 200) + '…' : full
+  }
+  if (!status || status >= 500 || AUTH_HTTP.has(status)) return { level: 'inconclusive', actual: withDetail(`${http} 无法判断`) }
+  if (status >= 200 && status < 300) {
+    if (requestId && !code) return { level: 'supported', actual: `${http} 已受理取消` }
+    return { level: 'missing', actual: withDetail(`${http} 不是官方取消响应${requestId ? '' : '（没有 request_id）'}`) }
+  }
+  if (status === 400 && code === 'UnsupportedOperation') {
+    return { level: 'supported', actual: withDetail(`${http} 接口存在，任务已不在 PENDING`) }
+  }
+  if (status === 404 || status === 405) return { level: 'missing', actual: withDetail(`${http} 没有取消接口`) }
+  return { level: 'missing', actual: withDetail(`${http} 不是官方取消响应`) }
 }
 
 export function happywanFormatError(echo: Pick<HappyWanEcho, 'code' | 'message'>): string | null {
@@ -780,8 +823,31 @@ export function happywanBuildChecks(rec: VideoRecord): VideoCheck[] {
   return checks
 }
 
+/** 取消用例：只看创建、任务 id 和取消接口，不查成片。 */
+function happywanCancelChecks(rec: VideoRecord): VideoCheck[] {
+  const createStatus = typeof rec.targets.createStatus === 'number' ? rec.targets.createStatus : rec.status
+  const checks: VideoCheck[] = [{
+    name: '请求成功',
+    target: '创建任务 HTTP 2xx',
+    actual: createStatus ? `HTTP ${createStatus}` : '无响应',
+    pass: createStatus >= 200 && createStatus < 300,
+  }]
+  pushTaskId(checks, rec)
+  checks.push({
+    name: '取消接口',
+    target: '2xx 带 request_id，或 400 UnsupportedOperation',
+    actual: typeof rec.targets.cancelActual === 'string' ? rec.targets.cancelActual : '没有任务 id，未发送取消',
+    pass: rec.targets.cancelLevel === 'supported',
+  })
+  if (typeof rec.targets.cancelAfter === 'string') {
+    checks.push({ name: '取消后状态', target: 'cancelled（不影响结论）', actual: rec.targets.cancelAfter, pass: true, info: true })
+  }
+  return checks
+}
+
 /** 拒绝 / 预期不支持走自己的错误体口径。标准版 4K 真出片时改走正向，并加一条 info。 */
 export function happywanAssembleChecks(rec: VideoRecord): VideoCheck[] {
+  if (rec.kind === 'task-cancel') return happywanCancelChecks(rec)
   if (rec.expect === 'reject') {
     const checks: VideoCheck[] = []
     pushNegative(checks, rec, '预期拒绝', '4xx（非 401/403/408/429）或任务 failed')

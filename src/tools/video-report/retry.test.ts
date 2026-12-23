@@ -31,6 +31,11 @@ describe('videoCanRequery', () => {
     assert.equal(videoCanRequery(rec({ taskId: 'a2', kind: 'material-asset-empty-name' })), false)
   })
 
+  it('取消任务用例不能重试查询，也不重新识别成片', () => {
+    assert.equal(videoCanRequery(rec({ taskId: 't1', taskStatus: 'running', kind: 'task-cancel' })), false)
+    assert.equal(videoCanReprobe({ kind: 'task-cancel', videoUrl: 'https://cdn.example/v.mp4', probe: null, targets: {}, ok: false, checks: [] }), false)
+  })
+
   it('任务 failed 不能查，succeeded 且已有 video_url 也不能查', () => {
     assert.equal(videoCanRequery(rec({ taskId: 't1', taskStatus: 'failed' })), false)
     assert.equal(videoCanRequery(rec({ taskId: 't1', taskStatus: 'succeeded', videoUrl: 'https://cdn.example/v.mp4' })), false)
